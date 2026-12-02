@@ -1,0 +1,17 @@
+# このプロジェクトについて
+
+- mappy: 旅行の割り勘と、行った場所を地図にピンで残す wakalabo のアプリ (https://mappy.wakalabo.net)
+- 構成は wakalabo の他のアプリとそろえる (npm workspaces: `api` / `web` / `infra` + 共有の `shared`、TypeScript、CDK、React + Vite)
+- ログインは 2 種類
+  - 作成者: W-SSO (wakalabo-apps の共通ログイン)。API の `/trips…` だけ。グループ `app-mappy` か `admin` を Lambda で確認する
+  - メンバー: 招待リンクのトークン (URL の `#t=`、API には `x-trip-token` ヘッダー)。ログインなし。トークンを URL のパスやクエリに入れない (アクセスログに残るため)
+- 割り勘の計算 (`shared/split.ts`) と線の計算 (`shared/sketch.ts`) は API と画面で共有する。変えたら `api/test/` のテストも直す
+- 地図は Leaflet + OpenStreetMap のタイル。タイルの URL を変えたら `infra/lib/mappy-stack.ts` の `TILE_ORIGIN` (CSP) も変える
+- AWS リソースには `app=mappy` のタグを付ける (Cost Explorer でアプリ別の利用料を出すため)
+- リージョンは `shared/types.ts` の `REGION` (ap-southeast-2) に固定。ほかのリージョンにリソースを作らない
+- DynamoDB のテーブルは削除保護つき・スタックを消しても残す (旅行のデータを失わないため)
+- デプロイはユーザーが AWS CloudShell で README のコマンドを貼り付けて行う。GitHub Actions からはデプロイできない (SCP で OIDC 連携が禁止)
+- リポジトリは公開 (CloudShell から認証なしで clone するため)。メールアドレスなどの個人情報や秘密情報は置かない
+- 費用はできるだけ 0 円に近づける
+- 古い iPad (iOS 12) でも動くようにする (`@vitejs/plugin-legacy`、`legacy-css.ts`。新しい API は存在を確かめてから使う)
+- 変更したら `npm run typecheck` と `npm test` を通す

@@ -1,0 +1,97 @@
+// API と画面で共有する型と上限
+
+/** shared/apps.ts (wakalabo-apps) の id。AWS リソースの app タグ、Cognito のグループ (app-mappy) にも使う */
+export const APP_ID = 'mappy';
+export const APP_GROUP = `app-${APP_ID}`;
+export const ADMIN_GROUP = 'admin';
+/** プロジェクトのリージョン (wakalabo-apps の shared/apps.ts の REGION と同じ)。ほかのリージョンには作らない */
+export const REGION = 'ap-southeast-2';
+
+/** 招待リンクのトークンを API に渡すヘッダー (URL に入れるとアクセスログに残るため) */
+export const TOKEN_HEADER = 'x-trip-token';
+
+export const LIMITS = {
+  nameLength: 40,
+  memoLength: 300,
+  members: 30,
+  pins: 500,
+  expenses: 1000,
+  transfers: 500,
+  /** 1 件の支出・精算の上限 (円) */
+  amount: 10_000_000,
+  /** 1 人が作れる旅行の数 */
+  tripsPerOwner: 100,
+} as const;
+
+export interface Member {
+  id: string;
+  name: string;
+  /** 表示順 (割り切れない端数を寄せる順番にも使う) */
+  order: number;
+}
+
+/** 地図のピン (行った場所) */
+export interface Pin {
+  id: string;
+  lat: number;
+  lng: number;
+  name: string;
+  /** 行った日時 (ISO 8601)。この順に線を引く */
+  visitedAt: string;
+  memo?: string;
+  /** 立てた人 (メンバーの id) */
+  by?: string;
+}
+
+/** 立て替えた支出 */
+export interface Expense {
+  id: string;
+  title: string;
+  /** 円 (整数) */
+  amount: number;
+  /** 払った人 (メンバーの id) */
+  payer: string;
+  /** 誰の分か (メンバーの id)。この人たちで均等に割る */
+  for: string[];
+  /** YYYY-MM-DD */
+  date: string;
+  /** どこで払ったか (ピンの id、任意) */
+  pinId?: string;
+  by?: string;
+}
+
+/** 精算で実際に払った記録 (from が to に amount 円払った) */
+export interface Transfer {
+  id: string;
+  from: string;
+  to: string;
+  amount: number;
+  /** ISO 8601 */
+  at: string;
+  by?: string;
+}
+
+export interface TripInfo {
+  id: string;
+  name: string;
+  createdAt: string;
+}
+
+/** 招待リンクで開いた旅行の中身 (GET /trip) */
+export interface TripData {
+  trip: TripInfo;
+  members: Member[];
+  pins: Pin[];
+  expenses: Expense[];
+  transfers: Transfer[];
+}
+
+/** 作成者の旅行一覧 (GET /trips) */
+export interface OwnedTrip extends TripInfo {
+  /** 招待リンクのトークン */
+  token: string;
+}
+
+export interface CreateTripResponse {
+  trip: OwnedTrip;
+}
