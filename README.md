@@ -89,6 +89,18 @@ source ~/.nvm/nvm.sh && nvm use 22 >/dev/null \
 
 CloudShell から認証なしで clone するため、リポジトリは公開にします。メールアドレスなどの個人情報や秘密情報は置かないでください。
 
+### 家計簿 (MyKakeibo!) との連携
+
+`infra/cdk.json` の `"kakeibo": true` で有効です (家計簿のテーブルを SSM `/wakalabo/kakeibo/table-name`・`table-arn` から読むので、家計簿がデプロイ済みであること)。
+
+- 割り勘のタブの「家計簿と連携」で、自分のメンバーと家計簿のカテゴリーを選ぶと、**この旅行での自分の負担分だけ**が家計簿に入る
+  (記録元「mappy」。支出が変わるたびに自動で直る。精算の送金は入れない)
+- 家計簿の明細で「旅行費用にする」を押すと、その明細は家計簿の集計から外れ、この旅行の支出 (自分が払った・全員の分) になる。「旅行費用から戻す」で元に戻る
+- この欄は W-SSO でログインしていて、家計簿を使える人 (`app-kakeibo` か `admin`) にだけ出る。API も同じ確認をする。招待リンクだけのメンバーには出ない
+
+デプロイの順番: **家計簿 → mappy → 家計簿をもう一度** (家計簿は mappy の API の URL を SSM `/wakalabo/mappy/api-url` から読む)。
+家計簿と連携しないときは `npx cdk deploy Mappy -c kakeibo=false ...` でデプロイできます。
+
 ## 費用の目安
 
 DynamoDB (オンデマンド)・Lambda・API Gateway・CloudFront・S3 は、知り合いで使う規模ならほぼ無料枠内です。

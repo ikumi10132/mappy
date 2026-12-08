@@ -1,12 +1,15 @@
 // テストとローカルの動作確認用: メモリに保存する Store
-import type { Member, TripData } from '../../shared/types.js';
-import type { Kind, KindItem, Store, TripMeta } from '../src/store.js';
+import type { Member, TripInfo } from '../../shared/types.js';
+import type { Kind, KindItem, Link, Store, StoredTripData, Synced, TripMeta, UserTrip } from '../src/store.js';
 
 /** テスト用: メモリに保存する */
 export class MemoryStore implements Store {
   metas = new Map<string, TripMeta>();
   tokens = new Map<string, string>();
   items = new Map<string, Map<string, { kind: Kind; item: KindItem[Kind] }>>();
+  linkMap = new Map<string, Link>(); // tripId#sub
+  userTripMap = new Map<string, UserTrip>(); // sub#tripId
+  syncedMap = new Map<string, Synced>(); // tripId#sub#expenseId
 
   async tripIdByTokenHash(hash: string) {
     return this.tokens.get(hash) ?? null;
@@ -14,7 +17,7 @@ export class MemoryStore implements Store {
   async meta(tripId: string) {
     return this.metas.get(tripId) ?? null;
   }
-  async load(tripId: string): Promise<TripData | null> {
+  async load(tripId: string): Promise<StoredTripData | null> {
     const m = this.metas.get(tripId);
     if (!m) return null;
     const all = [...(this.items.get(tripId)?.values() ?? [])];
@@ -41,6 +44,8 @@ export class MemoryStore implements Store {
     this.metas.set(meta.id, { ...meta, token, tokenHash });
   }
   async deleteTrip(meta: TripMeta) {
+    for (const l of await this.links(meta.id)) await this.removeLink(meta.id, l.sub);
+    for (const k of [...this.syncedMap.keys()]) if (k.startsWith(`${meta.id}#`)) this.syncedMap.delete(k);
     this.tokens.delete(meta.tokenHash);
     this.metas.delete(meta.id);
     this.items.delete(meta.id);
@@ -50,5 +55,29 @@ export class MemoryStore implements Store {
   }
   async remove(tripId: string, kind: Kind, id: string) {
     this.items.get(tripId)?.delete(`${kind}#${id}`);
+  }
+
+  async links(tripId: string) {
+    return [...this.linkMap.entries()].filter(([k]) => k.startsWith(`${tripId}#`)).map(([, l]) => l);
+  }
+  async putLink(trip: TripInfo, link: Link) {
+    this.linkMap.set(`${trip.id}#${link.sub}`, link);
+    this.userTripMap.set(`${link.sub}#${trip.id}`, { tripId: trip.id, name: trip.name, memberId: link.memberId });
+  }
+  async removeLink(tripId: string, sub: string) {
+    this.linkMap.delete(`${tripId}#${sub}`);
+    this.userTripMap.delete(`${sub}#${tripId}`);
+  }
+  async userTrips(sub: string) {
+    return [...this.userTripMap.entries()].filter(([k]) => k.startsWith(`${sub}#`)).map(([, t]) => t);
+  }
+  async synced(tripId: string, sub: string) {
+    return [...this.syncedMap.entries()].filter(([k]) => k.startsWith(`${tripId}#${sub}#`)).map(([, s]) => s);
+  }
+  async putSynced(tripId: string, sub: string, s: Synced) {
+    this.syncedMap.set(`${tripId}#${sub}#${s.expenseId}`, s);
+  }
+  async removeSynced(tripId: string, sub: string, expenseId: string) {
+    this.syncedMap.delete(`${tripId}#${sub}#${expenseId}`);
   }
 }

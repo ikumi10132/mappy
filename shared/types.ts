@@ -4,6 +4,8 @@
 export const APP_ID = 'mappy';
 export const APP_GROUP = `app-${APP_ID}`;
 export const ADMIN_GROUP = 'admin';
+/** 家計簿 (MyKakeibo!) を使えるグループ。家計簿との連携は、このグループ (か admin) の人にだけ見せる */
+export const KAKEIBO_GROUP = 'app-kakeibo';
 /** プロジェクトのリージョン (wakalabo-apps の shared/apps.ts の REGION と同じ)。ほかのリージョンには作らない */
 export const REGION = 'ap-southeast-2';
 
@@ -58,6 +60,8 @@ export interface Expense {
   /** どこで払ったか (ピンの id、任意) */
   pinId?: string;
   by?: string;
+  /** 家計簿の明細から「旅行費用にする」で入った支出 */
+  fromKakeibo?: boolean;
 }
 
 /** 精算で実際に払った記録 (from が to に amount 円払った) */
@@ -94,4 +98,42 @@ export interface OwnedTrip extends TripInfo {
 
 export interface CreateTripResponse {
   trip: OwnedTrip;
+}
+
+// ---------- 家計簿 (MyKakeibo!) との連携 ----------
+
+export interface KakeiboCategory {
+  id: string;
+  /** 親 > 子 の表示名 */
+  label: string;
+  icon: string;
+}
+
+/** 家計簿と連携している人の設定 (W-SSO のユーザーごと・旅行ごと) */
+export interface KakeiboLink {
+  /** この旅行での自分 (メンバーの id) */
+  memberId: string;
+  /** 負担分の明細に付けるカテゴリー (null なら家計簿の「未確認」に入る) */
+  categoryId: string | null;
+}
+
+/** GET /kakeibo */
+export interface KakeiboStatus {
+  link: KakeiboLink | null;
+  categories: KakeiboCategory[];
+  /** 家計簿に入れた負担分 (支出ごと) */
+  synced: { expenseId: string; amount: number }[];
+}
+
+export interface KakeiboSyncResult {
+  added: number;
+  updated: number;
+  removed: number;
+}
+
+/** 家計簿の画面に出す「旅行費用にできる旅行」(GET /me/trips) */
+export interface MyTrip {
+  tripId: string;
+  name: string;
+  memberName: string;
 }

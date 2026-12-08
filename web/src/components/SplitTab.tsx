@@ -3,11 +3,25 @@ import { balances, settle, totals } from '../../../shared/split';
 import { visitOrder } from '../../../shared/sketch';
 import type { Expense, TripData } from '../../../shared/types';
 import type { TripApi } from '../api';
+import { canUseKakeibo } from '../config';
+import { KakeiboCard } from './KakeiboCard';
 import { formatDate, newId, today, yen } from '../util';
 import { Sheet } from './Sheet';
 
 /** 割り勘: 精算 (誰が誰にいくら)・支出の一覧・精算の記録 */
-export function SplitTab({ data, api, me, onChanged }: { data: TripData; api: TripApi; me?: string; onChanged: () => Promise<void> }) {
+export function SplitTab({
+  data,
+  api,
+  token,
+  me,
+  onChanged,
+}: {
+  data: TripData;
+  api: TripApi;
+  token: string;
+  me?: string;
+  onChanged: () => Promise<void>;
+}) {
   const [editing, setEditing] = useState<{ expense: Expense; isNew: boolean } | null>(null);
   const [error, setError] = useState('');
   const name = (id: string) => data.members.find((m) => m.id === id)?.name ?? '(外れた人)';
@@ -115,6 +129,7 @@ export function SplitTab({ data, api, me, onChanged }: { data: TripData; api: Tr
                         {name(e.payer)} が払った
                         {e.for.length === data.members.length ? '・全員' : `・${e.for.map(name).join('、')}`}
                         {e.pinId && data.pins.some((p) => p.id === e.pinId) && ` 📍${data.pins.find((p) => p.id === e.pinId)!.name}`}
+                        {e.fromKakeibo && ' 📒家計簿から'}
                       </span>
                     </span>
                     <span className="amount">{yen(e.amount)}</span>
@@ -146,6 +161,8 @@ export function SplitTab({ data, api, me, onChanged }: { data: TripData; api: Tr
           </ul>
         </section>
       )}
+
+      {canUseKakeibo() && <KakeiboCard data={data} token={token} me={me} />}
 
       {editing && (
         <ExpenseSheet

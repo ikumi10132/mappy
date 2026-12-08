@@ -105,7 +105,7 @@ export function TripView({ token, onClose }: { token: string; onClose: () => voi
         {tab === 'map' ? (
           <MapTab data={data} api={api} me={meValid} onChanged={reload} />
         ) : (
-          <SplitTab data={data} api={api} me={meValid} onChanged={reload} />
+          <SplitTab data={data} api={api} token={token} me={meValid} onChanged={reload} />
         )}
       </main>
 

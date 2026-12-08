@@ -1,5 +1,5 @@
-import { APP_ID } from '../../shared/types';
-import { configure } from './wsso-client';
+import { ADMIN_GROUP, APP_ID, KAKEIBO_GROUP } from '../../shared/types';
+import { configure, currentGroups, isLoggedIn } from './wsso-client';
 
 export interface AppConfig {
   apiUrl: string;
@@ -10,6 +10,8 @@ export interface AppConfig {
   region: string;
   /** 画面のログの送り先 (wakalabo-apps の POST /events) */
   logUrl?: string;
+  /** 家計簿 (MyKakeibo!) と連携しているか */
+  kakeibo?: boolean;
 }
 
 let config: AppConfig | undefined;
@@ -32,4 +34,11 @@ export async function loadConfig(): Promise<AppConfig> {
 export function getConfig(): AppConfig {
   if (!config) throw new Error('config が読み込まれていません');
   return config;
+}
+
+/** 家計簿との連携を見せるか: W-SSO でログインしていて、家計簿を使える人だけ (招待リンクだけの人には見せない) */
+export function canUseKakeibo(): boolean {
+  if (!config?.kakeibo || !isLoggedIn()) return false;
+  const groups = currentGroups();
+  return groups.includes(KAKEIBO_GROUP) || groups.includes(ADMIN_GROUP);
 }

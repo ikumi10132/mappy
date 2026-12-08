@@ -14,6 +14,9 @@ const stack = new MappyStack(app, 'Mappy', {
   // 独自ドメインと、その証明書 (us-east-1 の ACM)。cdk.json の context に書く
   domainName: app.node.tryGetContext('domainName') || undefined,
   certificateArn: app.node.tryGetContext('certificateArn') || undefined,
+  // 家計簿 (kakeibo) と連携する。やめるときは cdk.json の "kakeibo": false
+  kakeibo: [true, 'true'].includes(app.node.tryGetContext('kakeibo')),
+  extraOrigins: app.node.tryGetContext('extraOrigins') ?? [],
 });
 
 // アプリごとの利用料を出すための目印

@@ -3,20 +3,45 @@
 // 作成者 (W-SSO でログイン、グループ app-mappy か admin):
 //   GET /trips                 自分の旅行の一覧 (招待リンクつき)
 //   POST /trips                旅行を作る { name, members: string[] }
-//   DELETE /trips/{tripId}     旅行を消す (中身もすべて)
+//   DELETE /trips/{tripId}     旅行を消す (中身もすべて。家計簿の「旅行費用」の印は外し、負担分の明細は消す)
 //   POST /trips/{tripId}/link  招待リンクを作り直す (古いリンクは使えなくなる)
 //
 // メンバー (ログインなし、招待リンクのトークンを x-trip-token ヘッダーで送る):
 //   GET /trip                              旅行の中身をまとめて取得
 //   POST /members, PUT/DELETE /members/{id}
-//   PUT/DELETE /pins/{id}                  id は画面で作る (オフラインで作っても重ならないように)
+//   PUT/DELETE /pins/{id}                  id は画面で作る
 //   PUT/DELETE /expenses/{id}
 //   POST /transfers, DELETE /transfers/{id}
+//
+// 家計簿 (MyKakeibo!) と連携する人 (W-SSO でログイン、グループ app-kakeibo か admin):
+//   招待リンクのトークンも送る (mappy の割り勘の画面から):
+//     GET /kakeibo             連携の設定・カテゴリー・家計簿に入れた負担分
+//     PUT /kakeibo             連携する { memberId, categoryId } (すぐに負担分を家計簿に入れる)
+//     POST /kakeibo/sync       今すぐ家計簿に反映する
+//     DELETE /kakeibo          連携をやめる (家計簿に入れた負担分を消す)
+//   家計簿の画面から (トークンなし):
+//     GET /me/trips                        「旅行費用にする」で選べる旅行 (連携している旅行)
+//     POST /me/trips/{tripId}/expenses     家計簿の明細を旅行費用にする { txId }
+//     POST /me/restore                     旅行費用から戻す { txId }
+//
+// 家計簿に入れるのは「自分の負担分」だけ。旅行費用にした明細は、家計簿の集計では 0 円になる (kakeibo 側で処理)。
+// 支出が変わるたびに、連携している全員の負担分を家計簿に反映し直す。
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { APIGatewayProxyEventV2WithJWTAuthorizer, APIGatewayProxyStructuredResultV2 } from 'aws-lambda';
-import { ADMIN_GROUP, APP_GROUP, LIMITS, TOKEN_HEADER } from '../../shared/types.js';
-import type { CreateTripResponse, Member, OwnedTrip, TripData } from '../../shared/types.js';
-import { DynamoStore, type Store, type TripMeta } from './store.js';
+import { memberShares } from '../../shared/split.js';
+import { ADMIN_GROUP, APP_GROUP, KAKEIBO_GROUP, LIMITS, TOKEN_HEADER } from '../../shared/types.js';
+import type {
+  CreateTripResponse,
+  Expense,
+  KakeiboStatus,
+  KakeiboSyncResult,
+  Member,
+  MyTrip,
+  OwnedTrip,
+  TripData,
+} from '../../shared/types.js';
+import { DynamoKakeibo, type Kakeibo } from './kakeibo.js';
+import { DynamoStore, type Link, type Store, type StoredExpense, type StoredTripData, type TripMeta } from './store.js';
 import * as v from './validate.js';
 import { HttpError } from './validate.js';
 
@@ -45,7 +70,7 @@ function parseBody(event: Event): Record<string, unknown> {
 export const newToken = () => randomBytes(24).toString('base64url');
 export const hashToken = (token: string) => createHash('sha256').update(token, 'utf8').digest('hex');
 const TOKEN_RE = /^[A-Za-z0-9_-]{32}$/;
-/** サーバーで作る id (メンバー・精算・旅行) */
+/** サーバーで作る id (メンバー・精算・旅行・家計簿から来た支出) */
 const newId = () => randomUUID().replace(/-/g, '').slice(0, 20);
 
 function groupsFromClaim(v: unknown): string[] {
@@ -55,19 +80,95 @@ function groupsFromClaim(v: unknown): string[] {
   return v.replace(/^\[|\]$/g, '').split(/[\s,]+/).filter(Boolean);
 }
 
-/** 作成者 (W-SSO でログインし、mappy を使えるユーザー) の sub */
-function owner(event: Event): string {
+/** W-SSO でログインしていて、group (か admin) に入っている人の sub */
+function signedIn(event: Event, group: string, message: string): string {
   const claims = event.requestContext.authorizer?.jwt?.claims ?? {};
   const sub = typeof claims.sub === 'string' ? claims.sub : '';
   if (!sub) throw new HttpError(401, 'ログインが必要です');
   const groups = groupsFromClaim(claims['cognito:groups']);
-  if (!groups.includes(APP_GROUP) && !groups.includes(ADMIN_GROUP)) throw new HttpError(403, 'mappy を使う権限がありません');
+  if (!groups.includes(group) && !groups.includes(ADMIN_GROUP)) throw new HttpError(403, message);
   return sub;
 }
+const owner = (event: Event) => signedIn(event, APP_GROUP, 'mappy を使う権限がありません');
+const kakeiboUser = (event: Event) => signedIn(event, KAKEIBO_GROUP, '家計簿 (MyKakeibo!) を使う権限がありません');
 
 const owned = (m: TripMeta): OwnedTrip => ({ id: m.id, name: m.name, createdAt: m.createdAt, token: m.token });
 
-export function createHandler(getStore: () => Store, now: () => Date = () => new Date()) {
+/** 画面に返す形 (家計簿の明細の持ち主・id は返さない) */
+const publicExpense = ({ kakeibo, ...e }: StoredExpense): Expense => (kakeibo ? { ...e, fromKakeibo: true } : e);
+const publicTrip = (d: StoredTripData): TripData => ({ ...d, expenses: d.expenses.map(publicExpense) });
+
+export function createHandler(getStore: () => Store, now: () => Date = () => new Date(), getKakeibo?: () => Kakeibo) {
+  const kakeibo = () => {
+    const k = getKakeibo?.();
+    if (!k?.enabled()) throw new HttpError(400, '家計簿と連携していません');
+    return k;
+  };
+  const kakeiboOn = () => !!getKakeibo?.().enabled();
+
+  // ---------- 家計簿への反映 ----------
+
+  /** ある人の負担分を、家計簿の明細と合わせる (足りない分を作り、金額などが変わった分を作り直し、なくなった分を消す) */
+  async function syncOne(data: StoredTripData, link: Link): Promise<KakeiboSyncResult> {
+    const store = getStore();
+    const k = kakeibo();
+    const result: KakeiboSyncResult = { added: 0, updated: 0, removed: 0 };
+    const member = data.members.some((m) => m.id === link.memberId);
+    const shares = member ? memberShares(data.members, data.expenses, link.memberId) : new Map<string, number>();
+    const existing = new Map((await store.synced(data.trip.id, link.sub)).map((s) => [s.expenseId, s]));
+
+    for (const e of data.expenses) {
+      const amount = shares.get(e.id);
+      if (!amount) continue;
+      const old = existing.get(e.id);
+      existing.delete(e.id);
+      if (old && old.amount === amount && old.date === e.date && old.title === e.title) continue;
+      // 変わった分は作り直す (家計簿で消されていても、旅行の負担として作り直す)
+      if (old) await k.deleteShare(link.sub, old.txId);
+      const people = new Set(e.for).size;
+      const txId = await k.createShare(link.sub, {
+        date: e.date,
+        amount,
+        merchant: e.title,
+        memo: `mappy「${data.trip.name}」の自分の負担分 (総額 ${e.amount.toLocaleString('ja-JP')} 円・${people} 人で割り勘)`,
+        categoryId: link.categoryId,
+      });
+      await store.putSynced(data.trip.id, link.sub, { expenseId: e.id, txId, amount, date: e.date, title: e.title });
+      if (old) result.updated++;
+      else result.added++;
+    }
+    // 支出が消えた・自分が対象から外れた分は消す
+    for (const old of existing.values()) {
+      await k.deleteShare(link.sub, old.txId);
+      await store.removeSynced(data.trip.id, link.sub, old.expenseId);
+      result.removed++;
+    }
+    return result;
+  }
+
+  /** 支出が変わったあと、連携している全員の負担分を反映する。失敗しても支出の変更は成功にする (あとで「今すぐ反映」できる) */
+  async function syncAll(tripId: string): Promise<void> {
+    if (!kakeiboOn()) return;
+    try {
+      const store = getStore();
+      const links = await store.links(tripId);
+      if (!links.length) return;
+      const data = await store.load(tripId);
+      if (!data) return;
+      for (const link of links) await syncOne(data, link);
+    } catch (e) {
+      console.error('kakeibo sync failed', (e as Error).message);
+    }
+  }
+
+  /** 家計簿から来た支出の元の明細から「旅行費用」の印を外す (元の金額で家計簿の集計に戻る) */
+  async function releaseImported(e: StoredExpense): Promise<void> {
+    if (!e.kakeibo || !kakeiboOn()) return;
+    await kakeibo().unmarkTrip(e.kakeibo.sub, e.kakeibo.txId, e.id);
+  }
+
+  // ---------- 作成者 ----------
+
   async function myTrip(event: Event, sub: string): Promise<TripMeta> {
     const tripId = event.pathParameters?.tripId ?? '';
     const meta = tripId ? await getStore().meta(tripId) : null;
@@ -97,7 +198,16 @@ export function createHandler(getStore: () => Store, now: () => Date = () => new
         return json(201, { trip: owned(meta) } satisfies CreateTripResponse);
       }
       case 'DELETE /trips/{tripId}': {
-        await store.deleteTrip(await myTrip(event, sub));
+        const meta = await myTrip(event, sub);
+        // 家計簿: 旅行費用にした明細は元に戻し、負担分の明細は消す (旅行がなくなるので)
+        if (kakeiboOn()) {
+          const data = await store.load(meta.id);
+          for (const e of data?.expenses ?? []) await releaseImported(e);
+          for (const link of await store.links(meta.id)) {
+            for (const s of await store.synced(meta.id, link.sub)) await kakeibo().deleteShare(link.sub, s.txId);
+          }
+        }
+        await store.deleteTrip(meta);
         return json(204);
       }
       case 'POST /trips/{tripId}/link': {
@@ -110,8 +220,10 @@ export function createHandler(getStore: () => Store, now: () => Date = () => new
     throw new HttpError(404, '見つかりません');
   }
 
+  // ---------- メンバー (招待リンク) ----------
+
   /** 招待リンクのトークンから旅行を開く */
-  async function openTrip(event: Event): Promise<TripData> {
+  async function openTrip(event: Event): Promise<StoredTripData> {
     const token = event.headers?.[TOKEN_HEADER] ?? '';
     const tripId = TOKEN_RE.test(token) ? await getStore().tripIdByTokenHash(hashToken(token)) : null;
     const data = tripId ? await getStore().load(tripId) : null;
@@ -126,7 +238,7 @@ export function createHandler(getStore: () => Store, now: () => Date = () => new
     const pathId = () => v.id(event.pathParameters?.id);
     switch (event.routeKey) {
       case 'GET /trip':
-        return json(200, data);
+        return json(200, publicTrip(data));
 
       case 'POST /members': {
         const name = v.text(parseBody(event).name, '名前', LIMITS.nameLength)!;
@@ -173,14 +285,22 @@ export function createHandler(getStore: () => Store, now: () => Date = () => new
 
       case 'PUT /expenses/{id}': {
         const expenseId = pathId();
-        const isNew = !data.expenses.some((e) => e.id === expenseId);
-        if (isNew && data.expenses.length >= LIMITS.expenses) throw new HttpError(400, `支出は ${LIMITS.expenses} 件までです`);
-        const expense = v.expense(expenseId, parseBody(event), data.members, data.pins.map((p) => p.id));
+        const old = data.expenses.find((e) => e.id === expenseId);
+        if (!old && data.expenses.length >= LIMITS.expenses) throw new HttpError(400, `支出は ${LIMITS.expenses} 件までです`);
+        const expense: StoredExpense = v.expense(expenseId, parseBody(event), data.members, data.pins.map((p) => p.id));
+        // 家計簿から来た支出は、元の明細とのつながりを残す
+        if (old?.kakeibo) expense.kakeibo = old.kakeibo;
         await store.put(tripId, 'expense', expense);
-        return json(isNew ? 201 : 200, expense);
+        await syncAll(tripId);
+        return json(old ? 200 : 201, publicExpense(expense));
       }
       case 'DELETE /expenses/{id}': {
-        await store.remove(tripId, 'expense', pathId());
+        const old = data.expenses.find((e) => e.id === pathId());
+        if (old) {
+          await store.remove(tripId, 'expense', old.id);
+          await releaseImported(old);
+          await syncAll(tripId);
+        }
         return json(204);
       }
 
@@ -198,10 +318,138 @@ export function createHandler(getStore: () => Store, now: () => Date = () => new
     throw new HttpError(404, '見つかりません');
   }
 
+  // ---------- 家計簿 (mappy の割り勘の画面から。W-SSO + 招待リンク) ----------
+
+  async function kakeiboTripRoute(event: Event): Promise<Result> {
+    const sub = kakeiboUser(event);
+    const data = await openTrip(event);
+    const store = getStore();
+    const tripId = data.trip.id;
+    const myLink = async () => (await store.links(tripId)).find((l) => l.sub === sub) ?? null;
+    switch (event.routeKey) {
+      case 'GET /kakeibo': {
+        const k = kakeibo();
+        const link = await myLink();
+        const status: KakeiboStatus = {
+          link: link && { memberId: link.memberId, categoryId: link.categoryId },
+          categories: await k.categories(sub),
+          synced: (await store.synced(tripId, sub)).map((s) => ({ expenseId: s.expenseId, amount: s.amount })),
+        };
+        return json(200, status);
+      }
+      case 'PUT /kakeibo': {
+        const k = kakeibo();
+        const b = parseBody(event);
+        const memberId = typeof b.memberId === 'string' && data.members.some((m) => m.id === b.memberId) ? b.memberId : null;
+        if (!memberId) throw new HttpError(400, '自分の名前を選んでください');
+        const others = (await store.links(tripId)).filter((l) => l.sub !== sub && l.memberId === memberId);
+        if (others.length) throw new HttpError(409, 'この名前は、ほかの人が家計簿と連携しています');
+        let categoryId: string | null = null;
+        if (b.categoryId !== null && b.categoryId !== undefined && b.categoryId !== '') {
+          if (!(await k.categories(sub)).some((c) => c.id === b.categoryId)) throw new HttpError(400, 'カテゴリーが見つかりません');
+          categoryId = String(b.categoryId);
+        }
+        const link: Link = { sub, memberId, categoryId };
+        await store.putLink(data.trip, link);
+        return json(200, await syncOne(data, link));
+      }
+      case 'POST /kakeibo/sync': {
+        const link = await myLink();
+        if (!link) throw new HttpError(400, '先に自分の名前を選んで、家計簿と連携してください');
+        return json(200, await syncOne(data, link));
+      }
+      case 'DELETE /kakeibo': {
+        const k = kakeibo();
+        for (const s of await store.synced(tripId, sub)) {
+          await k.deleteShare(sub, s.txId);
+          await store.removeSynced(tripId, sub, s.expenseId);
+        }
+        await store.removeLink(tripId, sub);
+        return json(204);
+      }
+    }
+    throw new HttpError(404, '見つかりません');
+  }
+
+  // ---------- 家計簿の画面から (W-SSO のみ) ----------
+
+  async function kakeiboAppRoute(event: Event): Promise<Result> {
+    const sub = kakeiboUser(event);
+    const store = getStore();
+    const k = kakeibo();
+    switch (event.routeKey) {
+      case 'GET /me/trips': {
+        const trips: MyTrip[] = [];
+        for (const t of await store.userTrips(sub)) {
+          const data = await store.load(t.tripId);
+          const member = data?.members.find((m) => m.id === t.memberId);
+          if (data && member) trips.push({ tripId: t.tripId, name: data.trip.name, memberName: member.name });
+        }
+        return json(200, { trips });
+      }
+      case 'POST /me/trips/{tripId}/expenses': {
+        const tripId = event.pathParameters?.tripId ?? '';
+        const link = tripId ? (await store.links(tripId)).find((l) => l.sub === sub) : undefined;
+        const data = link ? await store.load(tripId) : null;
+        if (!link || !data) throw new HttpError(404, '旅行が見つかりません。mappy の割り勘の画面で、先に家計簿と連携してください');
+        if (!data.members.some((m) => m.id === link.memberId)) throw new HttpError(409, 'この旅行のメンバーに自分がいません。mappy で連携し直してください');
+        if (data.expenses.length >= LIMITS.expenses) throw new HttpError(400, `支出は ${LIMITS.expenses} 件までです`);
+
+        const txId = String(parseBody(event).txId ?? '');
+        const tx = await k.getTx(sub, txId);
+        if (!tx) throw new HttpError(404, '家計簿の明細が見つかりません');
+        if (tx.type !== 'expense') throw new HttpError(400, '収入は旅行費用にできません');
+        if (tx.trip) throw new HttpError(409, 'この明細は、もう旅行費用になっています');
+        if (tx.source === 'mappy') throw new HttpError(400, 'mappy が入れた負担分の明細は、旅行費用にできません');
+        if (tx.split || tx.advance || tx.installment) throw new HttpError(400, '割り勘・立て替え・分割払いの明細は、旅行費用にできません');
+
+        // 先に家計簿の明細に印を付ける (同時に 2 回押されても、旅行の支出が 2 つできないように)
+        const expenseId = newId();
+        const marked = await k.markTrip(sub, tx.id, { app: 'mappy', tripId, tripName: data.trip.name, expenseId });
+        if (!marked) throw new HttpError(409, 'この明細は、もう旅行費用になっています');
+        // 自分が払った、全員の分の支出として入れる (誰の分かは mappy で直せる)
+        const expense: StoredExpense = {
+          id: expenseId,
+          title: (tx.merchant || '家計簿から').slice(0, LIMITS.nameLength),
+          amount: tx.amount,
+          payer: link.memberId,
+          for: data.members.map((m) => m.id),
+          date: tx.date,
+          by: link.memberId,
+          kakeibo: { sub, txId: tx.id },
+        };
+        try {
+          await store.put(tripId, 'expense', expense);
+        } catch (e) {
+          await k.unmarkTrip(sub, tx.id, expenseId);
+          throw e;
+        }
+        await syncAll(tripId);
+        return json(201, { expense: publicExpense(expense), tripName: data.trip.name });
+      }
+      case 'POST /me/restore': {
+        const tx = await k.getTx(sub, String(parseBody(event).txId ?? ''));
+        if (!tx) throw new HttpError(404, '家計簿の明細が見つかりません');
+        if (!tx.trip || tx.trip.app !== 'mappy') return json(200, { restored: false });
+        const { tripId, expenseId } = tx.trip;
+        const data = await store.load(tripId);
+        const expense = data?.expenses.find((e) => e.id === expenseId && e.kakeibo?.sub === sub && e.kakeibo.txId === tx.id);
+        if (expense) await store.remove(tripId, 'expense', expense.id);
+        await k.unmarkTrip(sub, tx.id, expenseId);
+        if (data) await syncAll(tripId);
+        return json(200, { restored: true });
+      }
+    }
+    throw new HttpError(404, '見つかりません');
+  }
+
   return async (event: Event): Promise<Result> => {
     try {
       const path = event.routeKey.split(' ')[1] ?? '';
-      return path.startsWith('/trips') ? await ownerRoute(event) : await memberRoute(event);
+      if (path.startsWith('/trips')) return await ownerRoute(event);
+      if (path.startsWith('/kakeibo')) return await kakeiboTripRoute(event);
+      if (path.startsWith('/me/')) return await kakeiboAppRoute(event);
+      return await memberRoute(event);
     } catch (e) {
       if (e instanceof HttpError) return json(e.status, { message: e.message });
       console.error(e);
@@ -211,4 +459,9 @@ export function createHandler(getStore: () => Store, now: () => Date = () => new
 }
 
 let store: Store | undefined;
-export const handler = createHandler(() => (store ??= new DynamoStore(process.env.TABLE_NAME ?? '')));
+let kakeiboClient: Kakeibo | undefined;
+export const handler = createHandler(
+  () => (store ??= new DynamoStore(process.env.TABLE_NAME ?? '')),
+  () => new Date(),
+  () => (kakeiboClient ??= new DynamoKakeibo(process.env.KAKEIBO_TABLE ?? '')),
+);
