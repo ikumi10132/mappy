@@ -2,13 +2,16 @@
 
 旅行の割り勘と、行った場所を地図にピンで残すアプリです (wakalabo のアプリの 1 つ)。
 
+- **しおり** (旅行のトップ): 日ごとの予定 (時刻・場所・URL・メモ)。旅行中は「今日は ◯ 日目・次の予定・あと何分」を上に出し、今日の日まで自動でスクロールする。
+  場所を付けた予定は地図に「予」のピンで出て、「行った！」を押すと本物のピンになり線でつながる。日ごとに使ったお金も見出しに出る
 - **地図**: 地図をタップするか「📍 いまここ」で、行った場所にピンを立てる。ピンは行った日時の順に、手書きっぽいゆるい線でつながる
 - **割り勘**: 「誰が払った・何に・いくら・誰の分」を入れると、「A → B に 3,200 円」の精算リスト (送金の回数が最小) が出る。払ったら「払った」で記録
 - **招待リンク**: 旅行を作った人 (W-SSO でログイン) が招待リンクを送ると、メンバーは**ログインなし**で見て書き込める
 
 ```
 [スマホ] ─▶ CloudFront + S3 (React の画面)  https://mappy.wakalabo.net
-   │          └─ 地図のタイル: OpenStreetMap (tile.openstreetmap.org)
+   │          ├─ 地図のタイル: OpenStreetMap (tile.openstreetmap.org)
+   │          └─ しおりの場所の検索: Nominatim (nominatim.openstreetmap.org。「検索」を押したときだけ)
    │
    └─▶ API Gateway ─▶ Lambda ─▶ DynamoDB (1 テーブル)
         ├ /trips…  作成者: W-SSO のトークン (グループ app-mappy か admin)
@@ -17,7 +20,7 @@
 
 | ディレクトリ | 内容 |
 |---|---|
-| `shared/` | 割り勘の計算 (`split.ts`)、線の計算 (`sketch.ts`)、API と画面で共有する型 (`types.ts`) |
+| `shared/` | 割り勘の計算 (`split.ts`)、線の計算 (`sketch.ts`)、しおりの並べ方 (`itinerary.ts`)、API と画面で共有する型 (`types.ts`) |
 | `api/` | Lambda (TypeScript) とテスト |
 | `web/` | 画面 (React + Vite + Leaflet) |
 | `infra/` | AWS CDK |

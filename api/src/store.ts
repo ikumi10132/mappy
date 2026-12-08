@@ -6,6 +6,8 @@
 //   TRIP#<id>         PIN#<id>        地図のピン
 //   TRIP#<id>         EXP#<id>        支出
 //   TRIP#<id>         XFER#<id>       精算で払った記録
+//   TRIP#<id>         PLAN#<id>       しおりの予定
+//   TRIP#<id>         DAYS#range      しおりの日程 (初日・最終日)
 //   TOKEN#<sha256>    TRIP            招待リンク → 旅行 (トークンそのものはキーにしない)
 //   OWNER#<sub>       TRIP#<id>       作成者の旅行一覧
 //   TRIP#<id>         LINK#<sub>      家計簿と連携している人 (この旅行での自分のメンバー・カテゴリー)
@@ -21,7 +23,7 @@ import {
   QueryCommand,
   TransactWriteCommand,
 } from '@aws-sdk/lib-dynamodb';
-import type { Expense, KakeiboLink, Member, Pin, TripData, TripInfo, Transfer } from '../../shared/types.js';
+import type { Days, Expense, KakeiboLink, Member, Pin, Plan, TripData, TripInfo, Transfer } from '../../shared/types.js';
 
 /** 保存している支出。家計簿から来た支出は、元の明細 (持ち主の sub と明細の id) を覚えておく (画面には返さない) */
 export interface StoredExpense extends Expense {
@@ -62,8 +64,14 @@ export interface TripMeta {
   tokenHash: string;
 }
 
-export type Kind = 'member' | 'pin' | 'expense' | 'transfer';
-export type KindItem = { member: Member; pin: Pin; expense: StoredExpense; transfer: Transfer };
+export type Kind = 'member' | 'pin' | 'expense' | 'transfer' | 'plan' | 'days';
+/** 日程は旅行に 1 つだけ (id は DAYS_ID) */
+export type DaysItem = Days & { id: string };
+export const DAYS_ID = 'range';
+export type KindItem = { member: Member; pin: Pin; expense: StoredExpense; transfer: Transfer; plan: Plan; days: DaysItem };
+
+/** 保存している日程 → 画面に返す形 */
+export const toDays = (d: DaysItem | undefined): Days | null => (d ? { start: d.start, end: d.end } : null);
 
 export interface Store {
   tripIdByTokenHash(hash: string): Promise<string | null>;
@@ -88,7 +96,7 @@ export interface Store {
   removeSynced(tripId: string, sub: string, expenseId: string): Promise<void>;
 }
 
-const PREFIX: Record<Kind, string> = { member: 'MEMBER#', pin: 'PIN#', expense: 'EXP#', transfer: 'XFER#' };
+const PREFIX: Record<Kind, string> = { member: 'MEMBER#', pin: 'PIN#', expense: 'EXP#', transfer: 'XFER#', plan: 'PLAN#', days: 'DAYS#' };
 const tripPk = (id: string) => `TRIP#${id}`;
 const ownerPk = (sub: string) => `OWNER#${sub}`;
 const tokenPk = (hash: string) => `TOKEN#${hash}`;
@@ -154,6 +162,8 @@ export class DynamoStore implements Store {
       pins: of<Pin>(PREFIX.pin),
       expenses: of<StoredExpense>(PREFIX.expense),
       transfers: of<Transfer>(PREFIX.transfer),
+      plans: of<Plan>(PREFIX.plan),
+      days: toDays(of<DaysItem>(PREFIX.days)[0]),
     };
   }
 

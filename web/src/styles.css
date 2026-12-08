@@ -153,3 +153,44 @@ button:disabled { opacity: 0.5; cursor: default; }
 .kakeibo-card { margin-top: 8px; }
 .kakeibo-card h2 { margin-bottom: 4px; }
 .kakeibo-sum { margin: 6px 0 2px; }
+
+/* ---------- しおり ---------- */
+.plan-tab { padding: 0 16px 24px; max-width: 640px; margin: 0 auto; }
+.plan-head { margin: 14px 0 6px; }
+.plan-head .secondary { padding: 6px 12px; font-size: 0.9rem; }
+.now-card { position: -webkit-sticky; position: sticky; top: 0; z-index: 5; margin: 0 -16px; border-radius: 0; border-width: 0 0 1px; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.06); }
+.now-card p { margin: 4px 0 0; }
+.now-line { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.now-next { display: flex; align-items: flex-start; gap: 8px; margin-top: 8px; }
+.now-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.now-actions:empty { display: none; }
+.now-actions .secondary { padding: 6px 12px; font-size: 0.85rem; }
+.badge { display: inline-block; margin-left: 6px; padding: 1px 8px; border-radius: 999px; background: var(--accent); color: var(--accent-text); font-size: 0.75rem; font-weight: 600; vertical-align: middle; white-space: nowrap; }
+.badge.next { background: var(--pin); color: #fff; margin-left: 0; }
+.empty p { margin: 0 0 6px; }
+.day { margin-top: 14px; }
+.day-head { display: flex; align-items: center; gap: 8px; border-bottom: 2px solid var(--line); padding-bottom: 2px; }
+.day-head h3 { flex: 1; margin: 0; font-size: 1rem; }
+.day.today .day-head { border-bottom-color: var(--accent); }
+.day-empty { margin: 8px 0 0 58px; }
+.timeline { list-style: none; margin: 0; padding: 0; }
+.timeline li { position: relative; display: flex; align-items: center; }
+.plan-row { display: flex; align-items: flex-start; gap: 10px; flex: 1; min-width: 0; padding: 10px 0; text-align: left; }
+.plan-time { width: 44px; flex: none; font-variant-numeric: tabular-nums; color: var(--muted); font-size: 0.9rem; padding-top: 1px; text-align: right; }
+.plan-dot { position: relative; flex: none; width: 10px; height: 10px; margin-top: 5px; border-radius: 50%; border: 2px solid var(--accent); background: var(--surface); }
+.timeline li + li .plan-dot::before { content: ''; position: absolute; left: 2px; bottom: 10px; width: 2px; height: 36px; background: var(--line); }
+.timeline li.visited .plan-dot { background: var(--accent); }
+.timeline li.visited .plan-title { color: var(--muted); }
+.timeline li.now .plan-dot { background: var(--pin); border-color: var(--pin); }
+.timeline li.next .plan-title { font-weight: 700; }
+.plan-title { display: block; font-weight: 500; }
+.plan-sub { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.plan-url { padding: 8px; text-decoration: none; }
+.field-row { display: flex; gap: 12px; }
+.field-row label { flex: 1; min-width: 0; }
+.place-picker { margin: 8px 0; }
+.place-picker .inline-form { margin-top: 0; }
+.hits { margin: 4px 0; }
+.mini-map { height: 180px; margin-top: 8px; border-radius: 10px; overflow: hidden; background: var(--line); }
+.pin.plan { background: var(--surface); color: var(--pin); border: 2px dashed var(--pin); opacity: 0.9; font-size: 12px; }
+.pin.plan.active { background: var(--pin); color: #fff; }

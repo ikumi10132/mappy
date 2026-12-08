@@ -1,6 +1,6 @@
 // 画面から届いた値の確認。おかしな値は HttpError (400) にする
 import { LIMITS } from '../../shared/types.js';
-import type { Expense, Member, Pin, Transfer } from '../../shared/types.js';
+import type { Days, Expense, Member, Pin, Place, Plan, Transfer } from '../../shared/types.js';
 
 export class HttpError extends Error {
   constructor(
@@ -16,6 +16,7 @@ const bad = (message: string) => new HttpError(400, message);
 /** 画面で作る id (ピン・支出)。英数字・ハイフン・アンダースコアで 8〜40 文字 */
 export const ID_RE = /^[A-Za-z0-9_-]{8,40}$/;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
 
 export function id(v: unknown, label = 'id'): string {
   if (typeof v !== 'string' || !ID_RE.test(v)) throw bad(`${label} が正しくありません`);
@@ -66,16 +67,67 @@ function memberRef(v: unknown, members: Member[], label: string): string {
 /** 誰が操作したか (任意)。メンバーにいなければ記録しない */
 const by = (v: unknown, members: Member[]) => (typeof v === 'string' && members.some((m) => m.id === v) ? v : undefined);
 
-export function pin(pinId: string, b: Record<string, unknown>, members: Member[]): Pin {
+function latLng(b: Record<string, unknown>): { lat: number; lng: number } {
   const lat = b.lat;
   const lng = b.lng;
   if (typeof lat !== 'number' || !Number.isFinite(lat) || lat < -90 || lat > 90) throw bad('緯度が正しくありません');
   if (typeof lng !== 'number' || !Number.isFinite(lng) || lng < -180 || lng > 180) throw bad('経度が正しくありません');
+  // 小数 6 桁 (約 10 cm) あれば十分
+  return { lat: Math.round(lat * 1e6) / 1e6, lng: Math.round(lng * 1e6) / 1e6 };
+}
+
+function place(v: unknown): Place | undefined {
+  if (v === undefined || v === null) return undefined;
+  if (typeof v !== 'object') throw bad('場所が正しくありません');
+  const b = v as Record<string, unknown>;
+  return { name: text(b.name, '場所の名前', LIMITS.nameLength)!, ...latLng(b) };
+}
+
+function url(v: unknown): string | undefined {
+  const s = text(v, 'URL', LIMITS.urlLength, false);
+  if (s === undefined) return undefined;
+  let u: URL;
+  try {
+    u = new URL(s);
+  } catch {
+    throw bad('URL が正しくありません');
+  }
+  if (u.protocol !== 'https:' && u.protocol !== 'http:') throw bad('URL は http か https で始まるものにしてください');
+  return u.toString();
+}
+
+export function plan(planId: string, b: Record<string, unknown>, members: Member[], pinIds: string[]): Plan {
+  const time = b.time === undefined || b.time === null || b.time === '' ? undefined : b.time;
+  if (time !== undefined && (typeof time !== 'string' || !TIME_RE.test(time))) throw bad('時刻が正しくありません');
+  // 消されたピンは「まだ行っていない」に戻す
+  const pinId = typeof b.pinId === 'string' && pinIds.includes(b.pinId) ? b.pinId : undefined;
+  return {
+    id: planId,
+    date: date(b.date),
+    time,
+    title: text(b.title, '予定', LIMITS.nameLength)!,
+    memo: text(b.memo, 'メモ', LIMITS.memoLength, false),
+    url: url(b.url),
+    place: place(b.place),
+    pinId,
+    by: by(b.by, members),
+  };
+}
+
+export function days(b: Record<string, unknown>): Days | null {
+  if (b.start === null && b.end === null) return null;
+  const start = date(b.start);
+  const end = date(b.end);
+  if (end < start) throw bad('最終日が初日より前になっています');
+  const n = (Date.parse(`${end}T00:00:00Z`) - Date.parse(`${start}T00:00:00Z`)) / 86_400_000 + 1;
+  if (n > LIMITS.days) throw bad(`日程は ${LIMITS.days} 日までです`);
+  return { start, end };
+}
+
+export function pin(pinId: string, b: Record<string, unknown>, members: Member[]): Pin {
   return {
     id: pinId,
-    // 小数 6 桁 (約 10 cm) あれば十分
-    lat: Math.round(lat * 1e6) / 1e6,
-    lng: Math.round(lng * 1e6) / 1e6,
+    ...latLng(b),
     name: text(b.name, '場所の名前', LIMITS.nameLength)!,
     visitedAt: dateTime(b.visitedAt),
     memo: text(b.memo, 'メモ', LIMITS.memoLength, false),

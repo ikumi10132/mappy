@@ -95,3 +95,16 @@ export async function shareLink(name: string, token: string): Promise<'shared' |
     return 'failed';
   }
 }
+
+/** いまの時刻 HH:MM (端末の時刻) */
+export const nowTime = () => {
+  const d = new Date();
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+};
+
+const WEEK = ['日', '月', '火', '水', '木', '金', '土'];
+/** 12/20(土) */
+export const formatDay = (ymd: string) => {
+  const [y, m, d] = ymd.split('-').map(Number) as [number, number, number];
+  return `${m}/${d}(${WEEK[new Date(y, m - 1, d).getDay()]})`;
+};

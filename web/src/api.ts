@@ -1,5 +1,5 @@
 import { TOKEN_HEADER } from '../../shared/types';
-import type { CreateTripResponse, Expense, KakeiboStatus, KakeiboSyncResult, Member, OwnedTrip, Pin, Transfer, TripData } from '../../shared/types';
+import type { CreateTripResponse, Days, Expense, KakeiboStatus, KakeiboSyncResult, Member, OwnedTrip, Pin, Plan, Transfer, TripData } from '../../shared/types';
 import { getConfig } from './config';
 import { getAccessToken } from './wsso-client';
 
@@ -58,6 +58,9 @@ export function tripApi(token: string) {
     removeExpense: (expenseId: string) => request<void>('DELETE', `/expenses/${id(expenseId)}`, h),
     addTransfer: (t: Pick<Transfer, 'from' | 'to' | 'amount' | 'by'>) => request<Transfer>('POST', '/transfers', h, t),
     removeTransfer: (transferId: string) => request<void>('DELETE', `/transfers/${id(transferId)}`, h),
+    putPlan: (p: Plan) => request<Plan>('PUT', `/plans/${id(p.id)}`, h, p),
+    removePlan: (planId: string) => request<void>('DELETE', `/plans/${id(planId)}`, h),
+    putDays: (d: Days | null) => request<{ days: Days | null }>('PUT', '/days', h, d ?? { start: null, end: null }),
   };
 }
 export type TripApi = ReturnType<typeof tripApi>;
