@@ -89,3 +89,13 @@ export function totals(members: Member[], expenses: Expense[]): Map<string, { pa
   }
   return out;
 }
+
+/** あるメンバーの、支出ごとの負担額 (0 円の支出は入れない)。家計簿に入れる「自分の負担分」 */
+export function memberShares(members: Member[], expenses: Expense[], memberId: string): Map<string, number> {
+  const out = new Map<string, number>();
+  for (const e of expenses) {
+    const share = shares(e.amount, orderParticipants(e.for, members)).get(memberId) ?? 0;
+    if (share > 0) out.set(e.id, share);
+  }
+  return out;
+}

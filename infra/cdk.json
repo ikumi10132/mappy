@@ -1,6 +1,8 @@
 {
   "app": "npx tsx bin/app.ts",
   "context": {
+    "kakeibo": true,
+    "extraOrigins": ["https://kakeibo.wakalabo.net"],
     "domainName": "",
     "certificateArn": ""
   }

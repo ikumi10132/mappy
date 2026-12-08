@@ -8,6 +8,9 @@
 //   TRIP#<id>         XFER#<id>       精算で払った記録
 //   TOKEN#<sha256>    TRIP            招待リンク → 旅行 (トークンそのものはキーにしない)
 //   OWNER#<sub>       TRIP#<id>       作成者の旅行一覧
+//   TRIP#<id>         LINK#<sub>      家計簿と連携している人 (この旅行での自分のメンバー・カテゴリー)
+//   TRIP#<id>         KTX#<sub>#<支出> 家計簿に入れた負担分の明細
+//   USER#<sub>        TRIP#<id>       家計簿と連携している旅行の一覧 (家計簿の「旅行費用にする」で選ぶ)
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import {
   BatchWriteCommand,
@@ -18,7 +21,36 @@ import {
   QueryCommand,
   TransactWriteCommand,
 } from '@aws-sdk/lib-dynamodb';
-import type { Expense, Member, Pin, TripData, Transfer } from '../../shared/types.js';
+import type { Expense, KakeiboLink, Member, Pin, TripData, TripInfo, Transfer } from '../../shared/types.js';
+
+/** 保存している支出。家計簿から来た支出は、元の明細 (持ち主の sub と明細の id) を覚えておく (画面には返さない) */
+export interface StoredExpense extends Expense {
+  kakeibo?: { sub: string; txId: string };
+}
+export interface StoredTripData extends TripData {
+  expenses: StoredExpense[];
+}
+
+/** 家計簿と連携している人 */
+export interface Link extends KakeiboLink {
+  sub: string;
+}
+
+/** 家計簿に入れた負担分 (支出 1 件につき明細 1 件) */
+export interface Synced {
+  expenseId: string;
+  /** 家計簿の明細の id */
+  txId: string;
+  amount: number;
+  date: string;
+  title: string;
+}
+
+export interface UserTrip {
+  tripId: string;
+  name: string;
+  memberId: string;
+}
 
 export interface TripMeta {
   id: string;
@@ -31,13 +63,13 @@ export interface TripMeta {
 }
 
 export type Kind = 'member' | 'pin' | 'expense' | 'transfer';
-export type KindItem = { member: Member; pin: Pin; expense: Expense; transfer: Transfer };
+export type KindItem = { member: Member; pin: Pin; expense: StoredExpense; transfer: Transfer };
 
 export interface Store {
   tripIdByTokenHash(hash: string): Promise<string | null>;
   meta(tripId: string): Promise<TripMeta | null>;
   /** 旅行の中身をまとめて読む (Query 1 回) */
-  load(tripId: string): Promise<TripData | null>;
+  load(tripId: string): Promise<StoredTripData | null>;
   ownedTrips(owner: string): Promise<TripMeta[]>;
   createTrip(meta: TripMeta, members: Member[]): Promise<void>;
   /** 招待リンクを作り直す (古いリンクは使えなくなる) */
@@ -45,12 +77,24 @@ export interface Store {
   deleteTrip(meta: TripMeta): Promise<void>;
   put<K extends Kind>(tripId: string, kind: K, item: KindItem[K]): Promise<void>;
   remove(tripId: string, kind: Kind, id: string): Promise<void>;
+
+  // 家計簿との連携
+  links(tripId: string): Promise<Link[]>;
+  putLink(trip: TripInfo, link: Link): Promise<void>;
+  removeLink(tripId: string, sub: string): Promise<void>;
+  userTrips(sub: string): Promise<UserTrip[]>;
+  synced(tripId: string, sub: string): Promise<Synced[]>;
+  putSynced(tripId: string, sub: string, s: Synced): Promise<void>;
+  removeSynced(tripId: string, sub: string, expenseId: string): Promise<void>;
 }
 
 const PREFIX: Record<Kind, string> = { member: 'MEMBER#', pin: 'PIN#', expense: 'EXP#', transfer: 'XFER#' };
 const tripPk = (id: string) => `TRIP#${id}`;
 const ownerPk = (sub: string) => `OWNER#${sub}`;
 const tokenPk = (hash: string) => `TOKEN#${hash}`;
+const userPk = (sub: string) => `USER#${sub}`;
+const linkSk = (sub: string) => `LINK#${sub}`;
+const syncedSk = (sub: string, expenseId: string) => `KTX#${sub}#${expenseId}`;
 
 /** DynamoDB の項目からキーなどを除いて、画面に返す形にする */
 function strip<T>(item: Record<string, unknown>): T {
@@ -78,21 +122,28 @@ export class DynamoStore implements Store {
     return r.Item ? strip<TripMeta>(r.Item) : null;
   }
 
-  async load(tripId: string): Promise<TripData | null> {
+  /** pk の項目をすべて読む (sk の前方一致で絞れる) */
+  private async queryAll(pk: string, skPrefix?: string, projection?: string): Promise<Record<string, unknown>[]> {
     const items: Record<string, unknown>[] = [];
     let start: Record<string, unknown> | undefined;
     do {
       const r = await this.db.send(
         new QueryCommand({
           TableName: this.table,
-          KeyConditionExpression: 'pk = :pk',
-          ExpressionAttributeValues: { ':pk': tripPk(tripId) },
+          KeyConditionExpression: skPrefix ? 'pk = :pk AND begins_with(sk, :sk)' : 'pk = :pk',
+          ExpressionAttributeValues: { ':pk': pk, ...(skPrefix && { ':sk': skPrefix }) },
+          ProjectionExpression: projection,
           ExclusiveStartKey: start,
         }),
       );
       items.push(...(r.Items ?? []));
       start = r.LastEvaluatedKey;
     } while (start);
+    return items;
+  }
+
+  async load(tripId: string): Promise<StoredTripData | null> {
+    const items = await this.queryAll(tripPk(tripId));
     const meta = items.find((i) => i.sk === 'META');
     if (!meta) return null;
     const of = <T>(prefix: string) => items.filter((i) => String(i.sk).startsWith(prefix)).map((i) => strip<T>(i));
@@ -101,20 +152,13 @@ export class DynamoStore implements Store {
       trip: { id: m.id, name: m.name, createdAt: m.createdAt },
       members: of<Member>(PREFIX.member).sort((a, b) => a.order - b.order),
       pins: of<Pin>(PREFIX.pin),
-      expenses: of<Expense>(PREFIX.expense),
+      expenses: of<StoredExpense>(PREFIX.expense),
       transfers: of<Transfer>(PREFIX.transfer),
     };
   }
 
   async ownedTrips(owner: string): Promise<TripMeta[]> {
-    const r = await this.db.send(
-      new QueryCommand({
-        TableName: this.table,
-        KeyConditionExpression: 'pk = :pk',
-        ExpressionAttributeValues: { ':pk': ownerPk(owner) },
-      }),
-    );
-    return (r.Items ?? []).map((i) => strip<TripMeta>(i));
+    return (await this.queryAll(ownerPk(owner))).map((i) => strip<TripMeta>(i));
   }
 
   async createTrip(meta: TripMeta, members: Member[]): Promise<void> {
@@ -148,22 +192,11 @@ export class DynamoStore implements Store {
   async deleteTrip(meta: TripMeta): Promise<void> {
     // 先に招待リンクを消して、もう開けないようにしてから中身を消す
     await this.db.send(new DeleteCommand({ TableName: this.table, Key: { pk: tokenPk(meta.tokenHash), sk: 'TRIP' } }));
-    const keys: { pk: string; sk: string }[] = [];
-    let start: Record<string, unknown> | undefined;
-    do {
-      const r = await this.db.send(
-        new QueryCommand({
-          TableName: this.table,
-          KeyConditionExpression: 'pk = :pk',
-          ExpressionAttributeValues: { ':pk': tripPk(meta.id) },
-          ProjectionExpression: 'pk, sk',
-          ExclusiveStartKey: start,
-        }),
-      );
-      keys.push(...((r.Items ?? []) as { pk: string; sk: string }[]));
-      start = r.LastEvaluatedKey;
-    } while (start);
+    const items = (await this.queryAll(tripPk(meta.id), undefined, 'pk, sk')) as { pk: string; sk: string }[];
+    const keys = items.map(({ pk, sk }) => ({ pk, sk }));
     keys.push({ pk: ownerPk(meta.owner), sk: `TRIP#${meta.id}` });
+    // 家計簿と連携していた人の「旅行の一覧」からも消す
+    for (const { sk } of items) if (sk.startsWith('LINK#')) keys.push({ pk: userPk(sk.slice('LINK#'.length)), sk: `TRIP#${meta.id}` });
     for (let i = 0; i < keys.length; i += 25) {
       let requests: Record<string, unknown[]> | undefined = {
         [this.table]: keys.slice(i, i + 25).map((Key) => ({ DeleteRequest: { Key } })),
@@ -183,5 +216,47 @@ export class DynamoStore implements Store {
 
   async remove(tripId: string, kind: Kind, id: string): Promise<void> {
     await this.db.send(new DeleteCommand({ TableName: this.table, Key: { pk: tripPk(tripId), sk: PREFIX[kind] + id } }));
+  }
+
+  async links(tripId: string): Promise<Link[]> {
+    return (await this.queryAll(tripPk(tripId), 'LINK#')).map((i) => strip<Link>(i));
+  }
+
+  async putLink(trip: TripInfo, link: Link): Promise<void> {
+    await this.db.send(
+      new TransactWriteCommand({
+        TransactItems: [
+          { Put: { TableName: this.table, Item: { pk: tripPk(trip.id), sk: linkSk(link.sub), ...link } } },
+          { Put: { TableName: this.table, Item: { pk: userPk(link.sub), sk: `TRIP#${trip.id}`, tripId: trip.id, name: trip.name, memberId: link.memberId } } },
+        ],
+      }),
+    );
+  }
+
+  async removeLink(tripId: string, sub: string): Promise<void> {
+    await this.db.send(
+      new TransactWriteCommand({
+        TransactItems: [
+          { Delete: { TableName: this.table, Key: { pk: tripPk(tripId), sk: linkSk(sub) } } },
+          { Delete: { TableName: this.table, Key: { pk: userPk(sub), sk: `TRIP#${tripId}` } } },
+        ],
+      }),
+    );
+  }
+
+  async userTrips(sub: string): Promise<UserTrip[]> {
+    return (await this.queryAll(userPk(sub), 'TRIP#')).map((i) => strip<UserTrip>(i));
+  }
+
+  async synced(tripId: string, sub: string): Promise<Synced[]> {
+    return (await this.queryAll(tripPk(tripId), `KTX#${sub}#`)).map((i) => strip<Synced>(i));
+  }
+
+  async putSynced(tripId: string, sub: string, s: Synced): Promise<void> {
+    await this.db.send(new PutCommand({ TableName: this.table, Item: { pk: tripPk(tripId), sk: syncedSk(sub, s.expenseId), ...s } }));
+  }
+
+  async removeSynced(tripId: string, sub: string, expenseId: string): Promise<void> {
+    await this.db.send(new DeleteCommand({ TableName: this.table, Key: { pk: tripPk(tripId), sk: syncedSk(sub, expenseId) } }));
   }
 }

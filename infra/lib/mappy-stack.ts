@@ -8,6 +8,7 @@ import * as acm from 'aws-cdk-lib/aws-certificatemanager';
 import * as cloudfront from 'aws-cdk-lib/aws-cloudfront';
 import * as origins from 'aws-cdk-lib/aws-cloudfront-origins';
 import * as dynamodb from 'aws-cdk-lib/aws-dynamodb';
+import * as iam from 'aws-cdk-lib/aws-iam';
 import * as lambda from 'aws-cdk-lib/aws-lambda';
 import * as nodejs from 'aws-cdk-lib/aws-lambda-nodejs';
 import * as logs from 'aws-cdk-lib/aws-logs';
@@ -47,6 +48,10 @@ export interface MappyStackProps extends cdk.StackProps {
   /** 独自ドメイン (mappy.wakalabo.net)。certificateArn (us-east-1 の ACM) とセットで指定 */
   domainName?: string;
   certificateArn?: string;
+  /** 家計簿 (kakeibo) と連携するか。kakeibo が SSM に置いたテーブル名を読む (kakeibo を先にデプロイしておく) */
+  kakeibo?: boolean;
+  /** 自分のサイトのほかに API を呼ぶ画面 (例 家計簿の https://kakeibo.wakalabo.net) */
+  extraOrigins?: string[];
 }
 
 export class MappyStack extends cdk.Stack {
@@ -63,6 +68,14 @@ export class MappyStack extends cdk.Stack {
     const wssoClientId = ssm.StringParameter.valueForStringParameter(this, '/wakalabo/auth/wsso-client-id');
     const ssoUrl = ssm.StringParameter.valueForStringParameter(this, '/wakalabo/auth/sso-url');
     const logUrl = ssm.StringParameter.valueForStringParameter(this, '/wakalabo/log/events-url');
+
+    // ---------- 家計簿 (kakeibo が SSM に置いたテーブル名を読む) ----------
+    const kakeibo = props.kakeibo
+      ? {
+          name: ssm.StringParameter.valueForStringParameter(this, '/wakalabo/kakeibo/table-name'),
+          arn: ssm.StringParameter.valueForStringParameter(this, '/wakalabo/kakeibo/table-arn'),
+        }
+      : undefined;
 
     // ---------- データ (DynamoDB) ----------
     const table = new dynamodb.TableV2(this, 'Table', {
@@ -114,7 +127,7 @@ export class MappyStack extends cdk.Stack {
       architecture: lambda.Architecture.ARM_64,
       memorySize: 256,
       timeout: cdk.Duration.seconds(10),
-      environment: { TABLE_NAME: table.tableName, NODE_OPTIONS: '--enable-source-maps' },
+      environment: { TABLE_NAME: table.tableName, KAKEIBO_TABLE: kakeibo?.name ?? '', NODE_OPTIONS: '--enable-source-maps' },
       bundling: { minify: true, sourceMap: true, externalModules: [] },
       logGroup: new logs.LogGroup(this, 'ApiLogs', {
         retention: logs.RetentionDays.ONE_MONTH,
@@ -122,6 +135,16 @@ export class MappyStack extends cdk.Stack {
       }),
     });
     table.grantReadWriteData(fn);
+    if (kakeibo) {
+      // 家計簿: カテゴリーと明細を読む、「旅行費用」の印を付ける・外す (UpdateItem)、
+      // 負担分の明細 (source = mappy) を作る・消す。消すのは条件付きで mappy の明細だけ (api/src/kakeibo.ts)
+      fn.addToRolePolicy(
+        new iam.PolicyStatement({
+          actions: ['dynamodb:Query', 'dynamodb:GetItem', 'dynamodb:PutItem', 'dynamodb:UpdateItem', 'dynamodb:DeleteItem'],
+          resources: [kakeibo.arn],
+        }),
+      );
+    }
 
     const authorizer = new HttpJwtAuthorizer('WssoAuthorizer', `https://cognito-idp.${this.region}.amazonaws.com/${userPoolId}`, {
       jwtAudience: [wssoClientId],
@@ -129,7 +152,7 @@ export class MappyStack extends cdk.Stack {
     const api = new apigw.HttpApi(this, 'HttpApi', {
       defaultAuthorizer: authorizer,
       corsPreflight: {
-        allowOrigins: [...siteUrls, ...(localDev ? [LOCAL_DEV_URL] : [])],
+        allowOrigins: [...siteUrls, ...(props.extraOrigins ?? []), ...(localDev ? [LOCAL_DEV_URL] : [])],
         allowMethods: [apigw.CorsHttpMethod.GET, apigw.CorsHttpMethod.POST, apigw.CorsHttpMethod.PUT, apigw.CorsHttpMethod.DELETE],
         allowHeaders: ['authorization', 'content-type', TOKEN_HEADER],
         maxAge: cdk.Duration.hours(1),
@@ -150,6 +173,19 @@ export class MappyStack extends cdk.Stack {
     api.addRoutes({ path: '/expenses/{id}', methods: [PUT, DELETE], ...open });
     api.addRoutes({ path: '/transfers', methods: [POST], ...open });
     api.addRoutes({ path: '/transfers/{id}', methods: [DELETE], ...open });
+    // 家計簿と連携する人 (W-SSO のトークン + 招待リンクのトークン。グループ app-kakeibo は Lambda で確認する)
+    api.addRoutes({ path: '/kakeibo', methods: [GET, PUT, DELETE], integration });
+    api.addRoutes({ path: '/kakeibo/sync', methods: [POST], integration });
+    // 家計簿の画面から (W-SSO のトークン)
+    api.addRoutes({ path: '/me/trips', methods: [GET], integration });
+    api.addRoutes({ path: '/me/trips/{tripId}/expenses', methods: [POST], integration });
+    api.addRoutes({ path: '/me/restore', methods: [POST], integration });
+    // 家計簿の画面が「旅行費用にする」で呼ぶ API の URL (kakeibo の CDK が読む)
+    new ssm.StringParameter(this, 'ApiUrlParam', {
+      parameterName: '/wakalabo/mappy/api-url',
+      stringValue: api.apiEndpoint,
+      description: 'mappy の API (家計簿の「旅行費用にする」で使う)',
+    });
 
     const stage = api.defaultStage?.node.defaultChild as apigw.CfnStage;
     // ログインなしで呼べる API があるので、いたずらで料金が増えないように回数を絞る
@@ -165,7 +201,7 @@ export class MappyStack extends cdk.Stack {
     new s3deploy.BucketDeployment(this, 'DeployWeb', {
       sources: [
         s3deploy.Source.asset(path.join(root, 'web/dist')),
-        s3deploy.Source.jsonData('config.json', { apiUrl: api.apiEndpoint, ssoUrl, wssoClientId, region: this.region, logUrl }),
+        s3deploy.Source.jsonData('config.json', { apiUrl: api.apiEndpoint, ssoUrl, wssoClientId, region: this.region, logUrl, kakeibo: !!kakeibo }),
       ],
       destinationBucket: siteBucket,
       distribution,

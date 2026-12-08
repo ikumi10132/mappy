@@ -1,5 +1,5 @@
 import { TOKEN_HEADER } from '../../shared/types';
-import type { CreateTripResponse, Expense, Member, OwnedTrip, Pin, Transfer, TripData } from '../../shared/types';
+import type { CreateTripResponse, Expense, KakeiboStatus, KakeiboSyncResult, Member, OwnedTrip, Pin, Transfer, TripData } from '../../shared/types';
 import { getConfig } from './config';
 import { getAccessToken } from './wsso-client';
 
@@ -61,3 +61,18 @@ export function tripApi(token: string) {
   };
 }
 export type TripApi = ReturnType<typeof tripApi>;
+
+// ---------- 家計簿と連携 (W-SSO + 招待リンクのトークン) ----------
+export function kakeiboApi(token: string) {
+  const call = async <T>(method: string, path: string, body?: unknown): Promise<T> => {
+    const access = await getAccessToken();
+    if (!access) throw new ApiError(401, 'ログインが必要です');
+    return request<T>(method, path, { Authorization: `Bearer ${access}`, [TOKEN_HEADER]: token }, body);
+  };
+  return {
+    status: () => call<KakeiboStatus>('GET', '/kakeibo'),
+    link: (memberId: string, categoryId: string | null) => call<KakeiboSyncResult>('PUT', '/kakeibo', { memberId, categoryId }),
+    sync: () => call<KakeiboSyncResult>('POST', '/kakeibo/sync'),
+    unlink: () => call<void>('DELETE', '/kakeibo'),
+  };
+}
