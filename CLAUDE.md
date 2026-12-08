@@ -9,6 +9,8 @@
 - 割り勘の計算 (`shared/split.ts`) と線の計算 (`shared/sketch.ts`) は API と画面で共有する。変えたら `api/test/` のテストも直す
 - 地図は Leaflet + OpenStreetMap のタイル。タイルの URL を変えたら `infra/lib/mappy-stack.ts` の `TILE_ORIGIN` (CSP) も変える
 - しおり (旅行のトップ): 予定 (`Plan`) と日程 (`Days`)。並べ方・「いま・次の予定」は `shared/itinerary.ts`。場所のある予定は地図に「予」のピンで出し、「行った」で本物のピンを立てて `pinId` でつなぐ。場所の検索は Nominatim (「検索」を押したときだけ呼ぶ。使い方の決まりで自動補完はしない。URL を変えたら `GEOCODER_ORIGIN` も)
+- 画面の幅: 900px 以上は PC の画面 (`web/src/layout.ts` の `WIDE_QUERY` と `styles.css` の `@media` をそろえる)。タブは上、しおりの横に地図、割り勘は 2 列、支出・予定はチェックボックスで選んでまとめて操作 (`useChecks`、Shift で範囲選択・Esc で解除)
+- シート (`Sheet`) の保存・消すのボタンは `footer` に入れる (中身をスクロールしてもいつも見えるように。スマホで押せなくなったため)
 - AWS リソースには `app=mappy` のタグを付ける (Cost Explorer でアプリ別の利用料を出すため)
 - リージョンは `shared/types.ts` の `REGION` (ap-southeast-2) に固定。ほかのリージョンにリソースを作らない
 - DynamoDB のテーブルは削除保護つき・スタックを消しても残す (旅行のデータを失わないため)
