@@ -5,7 +5,7 @@
 - ログインは 2 種類
   - 作成者: W-SSO (wakalabo-apps の共通ログイン)。API の `/trips…` だけ。グループ `app-mappy` か `admin` を Lambda で確認する
   - メンバー: 招待リンクのトークン (URL の `#t=`、API には `x-trip-token` ヘッダー)。ログインなし。トークンを URL のパスやクエリに入れない (アクセスログに残るため)
-- 家計簿 (kakeibo) と連携: mappy の Lambda が家計簿のテーブルに直接書く (`api/src/kakeibo.ts`)。入れるのは連携した人の負担分だけ (`source: 'mappy'`)。家計簿の「旅行費用にする」は `/me/...` (W-SSO・`app-kakeibo` か `admin`)。旅行費用にした明細には `trip` の印を付け、家計簿の集計から外す。家計簿側の型 (`kakeibo/api/src/types.ts` の `Transaction`) と形をそろえる
+- 家計簿 (kakeibo) と連携: mappy の Lambda が家計簿のテーブルに直接書く (`api/src/kakeibo.ts`)。入れるのは「家計簿に反映」を押した人の旅行の費用 1 件だけ (`source: 'mappy'`、旅行の最終日、割り勘の負担額か手入力。`Synced` の `TOTAL_ID`)。自動では入れない。家計簿の「旅行費用にする」は `/me/...` (W-SSO・`app-kakeibo` か `admin`)。旅行費用にした明細には `trip` の印を付け、家計簿の一覧・集計から外す。家計簿側の型 (`kakeibo/api/src/types.ts` の `Transaction`) と形をそろえる
 - 割り勘の計算 (`shared/split.ts`) と線の計算 (`shared/sketch.ts`) は API と画面で共有する。変えたら `api/test/` のテストも直す
 - 地図は Leaflet + OpenStreetMap のタイル。タイルの URL を変えたら `infra/lib/mappy-stack.ts` の `TILE_ORIGIN` (CSP) も変える
 - しおり (旅行のトップ): 予定 (`Plan`) と日程 (`Days`)。並べ方・「いま・次の予定」は `shared/itinerary.ts`。場所のある予定は地図に「予」のピンで出し、「行った」で本物のピンを立てて `pinId` でつなぐ。場所の検索は Nominatim (「検索」を押したときだけ呼ぶ。使い方の決まりで自動補完はしない。URL を変えたら `GEOCODER_ORIGIN` も)

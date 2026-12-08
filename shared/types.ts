@@ -153,18 +153,26 @@ export interface KakeiboLink {
   categoryId: string | null;
 }
 
+/** 家計簿に入れる金額: 割り勘の自分の負担額 (share) か、手入力した金額 (manual) */
+export type ReflectMode = 'share' | 'manual';
+
+/** 家計簿に入れた旅行の費用 (旅行の最終日に 1 件) */
+export interface Reflected {
+  amount: number;
+  /** 家計簿の明細の日付 (旅行の最終日) */
+  date: string;
+  mode: ReflectMode;
+}
+
 /** GET /kakeibo */
 export interface KakeiboStatus {
   link: KakeiboLink | null;
   categories: KakeiboCategory[];
-  /** 家計簿に入れた負担分 (支出ごと) */
-  synced: { expenseId: string; amount: number }[];
-}
-
-export interface KakeiboSyncResult {
-  added: number;
-  updated: number;
-  removed: number;
+  /** いまの割り勘での自分の負担額 (連携していなければ 0) */
+  share: number;
+  /** 家計簿の明細を入れる日 (旅行の最終日) */
+  lastDay: string;
+  reflected: Reflected | null;
 }
 
 /** 家計簿の画面に出す「旅行費用にできる旅行」(GET /me/trips) */

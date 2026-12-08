@@ -18,32 +18,34 @@
 // 家計簿 (MyKakeibo!) と連携する人 (W-SSO でログイン、グループ app-kakeibo か admin):
 //   招待リンクのトークンも送る (mappy の割り勘の画面から):
 //     GET /kakeibo             連携の設定・カテゴリー・家計簿に入れた負担分
-//     PUT /kakeibo             連携する { memberId, categoryId } (すぐに負担分を家計簿に入れる)
-//     POST /kakeibo/sync       今すぐ家計簿に反映する
-//     DELETE /kakeibo          連携をやめる (家計簿に入れた負担分を消す)
+//     PUT /kakeibo             連携する { memberId, categoryId }
+//     POST /kakeibo/sync       家計簿に反映する { mode: 'share' | 'manual', amount? } (旅行の最終日に 1 件。前に入れた明細は入れ直す)
+//     DELETE /kakeibo          連携をやめる (家計簿に入れた明細を消す)
 //   家計簿の画面から (トークンなし):
 //     GET /me/trips                        「旅行費用にする」で選べる旅行 (連携している旅行)
 //     POST /me/trips/{tripId}/expenses     家計簿の明細を旅行費用にする { txId }
 //     POST /me/restore                     旅行費用から戻す { txId }
 //
-// 家計簿に入れるのは「自分の負担分」だけ。旅行費用にした明細は、家計簿の集計では 0 円になる (kakeibo 側で処理)。
-// 支出が変わるたびに、連携している全員の負担分を家計簿に反映し直す。
+// 家計簿に入れるのは、旅行の費用 1 件だけ (旅行の最終日。金額は割り勘の自分の負担額か手入力)。「家計簿に反映」を押したときだけ入れ直す。
+// 旅行費用にした明細は、家計簿の一覧・集計に入らない (kakeibo 側で処理)。
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { APIGatewayProxyEventV2WithJWTAuthorizer, APIGatewayProxyStructuredResultV2 } from 'aws-lambda';
+import { dayList } from '../../shared/itinerary.js';
 import { memberShares } from '../../shared/split.js';
 import { ADMIN_GROUP, APP_GROUP, KAKEIBO_GROUP, LIMITS, TOKEN_HEADER } from '../../shared/types.js';
 import type {
   CreateTripResponse,
   Expense,
   KakeiboStatus,
-  KakeiboSyncResult,
+  Reflected,
+  ReflectMode,
   Member,
   MyTrip,
   OwnedTrip,
   TripData,
 } from '../../shared/types.js';
 import { DynamoKakeibo, type Kakeibo } from './kakeibo.js';
-import { DAYS_ID, DynamoStore, type Link, type Store, type StoredExpense, type StoredTripData, type TripMeta } from './store.js';
+import { DAYS_ID, DynamoStore, TOTAL_ID, type Link, type Store, type StoredExpense, type StoredTripData, type TripMeta } from './store.js';
 import * as v from './validate.js';
 import { HttpError } from './validate.js';
 
@@ -110,57 +112,41 @@ export function createHandler(getStore: () => Store, now: () => Date = () => new
 
   // ---------- 家計簿への反映 ----------
 
-  /** ある人の負担分を、家計簿の明細と合わせる (足りない分を作り、金額などが変わった分を作り直し、なくなった分を消す) */
-  async function syncOne(data: StoredTripData, link: Link): Promise<KakeiboSyncResult> {
-    const store = getStore();
-    const k = kakeibo();
-    const result: KakeiboSyncResult = { added: 0, updated: 0, removed: 0 };
-    const member = data.members.some((m) => m.id === link.memberId);
-    const shares = member ? memberShares(data.members, data.expenses, link.memberId) : new Map<string, number>();
-    const existing = new Map((await store.synced(data.trip.id, link.sub)).map((s) => [s.expenseId, s]));
-
-    for (const e of data.expenses) {
-      const amount = shares.get(e.id);
-      if (!amount) continue;
-      const old = existing.get(e.id);
-      existing.delete(e.id);
-      if (old && old.amount === amount && old.date === e.date && old.title === e.title) continue;
-      // 変わった分は作り直す (家計簿で消されていても、旅行の負担として作り直す)
-      if (old) await k.deleteShare(link.sub, old.txId);
-      const people = new Set(e.for).size;
-      const txId = await k.createShare(link.sub, {
-        date: e.date,
-        amount,
-        merchant: e.title,
-        memo: `mappy「${data.trip.name}」の自分の負担分 (総額 ${e.amount.toLocaleString('ja-JP')} 円・${people} 人で割り勘)`,
-        categoryId: link.categoryId,
-      });
-      await store.putSynced(data.trip.id, link.sub, { expenseId: e.id, txId, amount, date: e.date, title: e.title });
-      if (old) result.updated++;
-      else result.added++;
-    }
-    // 支出が消えた・自分が対象から外れた分は消す
-    for (const old of existing.values()) {
-      await k.deleteShare(link.sub, old.txId);
-      await store.removeSynced(data.trip.id, link.sub, old.expenseId);
-      result.removed++;
-    }
-    return result;
+  /** 家計簿の明細を入れる日 = 旅行の最終日 (日程 → 予定の最後の日 → 支出の最後の日 → 今日) */
+  function lastDayOf(data: StoredTripData): string {
+    const days = dayList(data.plans, data.days);
+    const expenseLast = data.expenses.map((e) => e.date).sort().pop();
+    return days[days.length - 1] ?? expenseLast ?? new Date(now().getTime() + 9 * 3_600_000).toISOString().slice(0, 10);
   }
 
-  /** 支出が変わったあと、連携している全員の負担分を反映する。失敗しても支出の変更は成功にする (あとで「今すぐ反映」できる) */
-  async function syncAll(tripId: string): Promise<void> {
-    if (!kakeiboOn()) return;
-    try {
-      const store = getStore();
-      const links = await store.links(tripId);
-      if (!links.length) return;
-      const data = await store.load(tripId);
-      if (!data) return;
-      for (const link of links) await syncOne(data, link);
-    } catch (e) {
-      console.error('kakeibo sync failed', (e as Error).message);
+  /** 割り勘での自分の負担額の合計 */
+  const shareOf = (data: StoredTripData, memberId: string) =>
+    data.members.some((m) => m.id === memberId) ? [...memberShares(data.members, data.expenses, memberId).values()].reduce((a, b) => a + b, 0) : 0;
+
+  /** 家計簿に入れた明細をすべて消す (以前の版の支出ごとの明細も) */
+  async function clearReflected(tripId: string, sub: string): Promise<void> {
+    const store = getStore();
+    const k = kakeibo();
+    for (const s of await store.synced(tripId, sub)) {
+      await k.deleteShare(sub, s.txId);
+      await store.removeSynced(tripId, sub, s.expenseId);
     }
+  }
+
+  /** 旅行の費用を、旅行の最終日に 1 件だけ家計簿に入れる (前に入れた明細は消して入れ直す)。金額が 0 なら消すだけ */
+  async function reflect(data: StoredTripData, link: Link, mode: ReflectMode, amount: number): Promise<Reflected | null> {
+    await clearReflected(data.trip.id, link.sub);
+    if (!amount) return null;
+    const date = lastDayOf(data);
+    const txId = await kakeibo().createShare(link.sub, {
+      date,
+      amount,
+      merchant: data.trip.name,
+      memo: `mappy「${data.trip.name}」の旅行費用 (${mode === 'share' ? '割り勘の自分の負担額' : '手入力'})`,
+      categoryId: link.categoryId,
+    });
+    await getStore().putSynced(data.trip.id, link.sub, { expenseId: TOTAL_ID, txId, amount, date, title: data.trip.name, mode });
+    return { amount, date, mode };
   }
 
   /** 家計簿から来た支出の元の明細から「旅行費用」の印を外す (元の金額で家計簿の集計に戻る) */
@@ -313,7 +299,6 @@ export function createHandler(getStore: () => Store, now: () => Date = () => new
         // 家計簿から来た支出は、元の明細とのつながりを残す
         if (old?.kakeibo) expense.kakeibo = old.kakeibo;
         await store.put(tripId, 'expense', expense);
-        await syncAll(tripId);
         return json(old ? 200 : 201, publicExpense(expense));
       }
       case 'DELETE /expenses/{id}': {
@@ -321,7 +306,6 @@ export function createHandler(getStore: () => Store, now: () => Date = () => new
         if (old) {
           await store.remove(tripId, 'expense', old.id);
           await releaseImported(old);
-          await syncAll(tripId);
         }
         return json(204);
       }
@@ -352,10 +336,19 @@ export function createHandler(getStore: () => Store, now: () => Date = () => new
       case 'GET /kakeibo': {
         const k = kakeibo();
         const link = await myLink();
+        const synced = await store.synced(tripId, sub);
+        const total = synced.find((x) => x.expenseId === TOTAL_ID);
         const status: KakeiboStatus = {
           link: link && { memberId: link.memberId, categoryId: link.categoryId },
           categories: await k.categories(sub),
-          synced: (await store.synced(tripId, sub)).map((s) => ({ expenseId: s.expenseId, amount: s.amount })),
+          share: link ? shareOf(data, link.memberId) : 0,
+          lastDay: lastDayOf(data),
+          // 以前の版の支出ごとの明細だけがあるときは、合計を「入れた額」として見せる (反映で 1 件にまとまる)
+          reflected: total
+            ? { amount: total.amount, date: total.date, mode: total.mode ?? 'share' }
+            : synced.length
+              ? { amount: synced.reduce((a, x) => a + x.amount, 0), date: '', mode: 'share' }
+              : null,
         };
         return json(200, status);
       }
@@ -373,19 +366,19 @@ export function createHandler(getStore: () => Store, now: () => Date = () => new
         }
         const link: Link = { sub, memberId, categoryId };
         await store.putLink(data.trip, link);
-        return json(200, await syncOne(data, link));
+        return json(200, { link: { memberId, categoryId } });
       }
       case 'POST /kakeibo/sync': {
+        // 家計簿に反映: { mode: 'share' } は割り勘の自分の負担額、{ mode: 'manual', amount } は手入力の金額
         const link = await myLink();
         if (!link) throw new HttpError(400, '先に自分の名前を選んで、家計簿と連携してください');
-        return json(200, await syncOne(data, link));
+        const b = parseBody(event);
+        const mode: ReflectMode = b.mode === 'manual' ? 'manual' : 'share';
+        const amount = mode === 'share' ? shareOf(data, link.memberId) : v.amount(b.amount);
+        return json(200, { reflected: await reflect(data, link, mode, amount) });
       }
       case 'DELETE /kakeibo': {
-        const k = kakeibo();
-        for (const s of await store.synced(tripId, sub)) {
-          await k.deleteShare(sub, s.txId);
-          await store.removeSynced(tripId, sub, s.expenseId);
-        }
+        await clearReflected(tripId, sub);
         await store.removeLink(tripId, sub);
         return json(204);
       }
@@ -446,7 +439,6 @@ export function createHandler(getStore: () => Store, now: () => Date = () => new
           await k.unmarkTrip(sub, tx.id, expenseId);
           throw e;
         }
-        await syncAll(tripId);
         return json(201, { expense: publicExpense(expense), tripName: data.trip.name });
       }
       case 'POST /me/restore': {
@@ -458,7 +450,6 @@ export function createHandler(getStore: () => Store, now: () => Date = () => new
         const expense = data?.expenses.find((e) => e.id === expenseId && e.kakeibo?.sub === sub && e.kakeibo.txId === tx.id);
         if (expense) await store.remove(tripId, 'expense', expense.id);
         await k.unmarkTrip(sub, tx.id, expenseId);
-        if (data) await syncAll(tripId);
         return json(200, { restored: true });
       }
     }
