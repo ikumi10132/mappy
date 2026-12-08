@@ -3,7 +3,7 @@
   "context": {
     "kakeibo": true,
     "extraOrigins": ["https://kakeibo.wakalabo.net"],
-    "domainName": "",
-    "certificateArn": ""
+    "domainName": "mappy.wakalabo.net",
+    "certificateArn": "arn:aws:acm:us-east-1:812114845293:certificate/df4cc988-64e2-48dd-b0dc-329994ffa796"
   }
 }
