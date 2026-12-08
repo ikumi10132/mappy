@@ -2,15 +2,16 @@ import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { sketchLine, visitOrder } from '../../../shared/sketch';
-import type { Pin, TripData } from '../../../shared/types';
+import { isVisited, sortPlans } from '../../../shared/itinerary';
+import type { Pin, Plan, TripData } from '../../../shared/types';
 import type { TripApi } from '../api';
-import { formatVisited, fromLocalInput, newId, toLocalInput, yen } from '../util';
+import { markVisited } from '../plan-actions';
+import { formatDay, formatVisited, fromLocalInput, newId, toLocalInput, yen } from '../util';
+import { ATTRIBUTION, TILE_URL } from '../map';
 import { Sheet } from './Sheet';
 
 /** ピンがまだないときの表示 (日本全体) */
 const JAPAN: L.LatLngTuple = [36.2, 138.25];
-const TILE_URL = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
-const ATTRIBUTION = '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap</a>';
 
 type Draft = { pin: Pin; isNew: boolean };
 
@@ -22,7 +23,31 @@ const numberIcon = (n: number, active: boolean) =>
     iconAnchor: [15, 15],
   });
 
-export function MapTab({ data, api, me, onChanged }: { data: TripData; api: TripApi; me?: string; onChanged: () => Promise<void> }) {
+/** しおりの予定の場所 (まだ行っていない) */
+const planIcon = (active: boolean) =>
+  L.divIcon({ className: '', html: `<div class="pin plan${active ? ' active' : ''}">予</div>`, iconSize: [30, 30], iconAnchor: [15, 15] });
+
+/** しおりから「地図で見る」で来たときに合わせる場所 (key が変わるたびに動かす) */
+export interface MapFocus {
+  lat: number;
+  lng: number;
+  planId?: string;
+  key: number;
+}
+
+export function MapTab({
+  data,
+  api,
+  me,
+  onChanged,
+  focusOn,
+}: {
+  data: TripData;
+  api: TripApi;
+  me?: string;
+  onChanged: () => Promise<void>;
+  focusOn?: MapFocus;
+}) {
   const boxRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<L.Map | null>(null);
   const layerRef = useRef<L.LayerGroup | null>(null);
@@ -31,6 +56,13 @@ export function MapTab({ data, api, me, onChanged }: { data: TripData; api: Trip
   const [locating, setLocating] = useState(false);
   const [error, setError] = useState('');
   const ordered = useMemo(() => visitOrder(data.pins), [data.pins]);
+  /** まだ行っていない、場所の決まった予定 */
+  const planned = useMemo(() => sortPlans(data.plans).filter((p) => p.place && !isVisited(p, data.pins)), [data.plans, data.pins]);
+  const [openPlan, setOpenPlan] = useState<Plan | null>(null);
+  const points = useMemo(
+    () => [...ordered.map((p) => [p.lat, p.lng] as L.LatLngTuple), ...planned.map((p) => [p.place!.lat, p.place!.lng] as L.LatLngTuple)],
+    [ordered, planned],
+  );
 
   // 新しいピンの下書き (地図をタップした場所 / いまいる場所)
   const startNew = (lat: number, lng: number) =>
@@ -74,25 +106,43 @@ export function MapTab({ data, api, me, onChanged }: { data: TripData; api: Trip
       L.polyline(line, { color: '#e4572e', weight: 4, opacity: 0.85, lineCap: 'round', lineJoin: 'round', dashArray: '1 9', interactive: false }).addTo(layer);
       L.polyline(line, { color: '#e4572e', weight: 2.5, opacity: 0.6, lineCap: 'round', lineJoin: 'round', interactive: false }).addTo(layer);
     }
+    // 予定のピンは、行った場所のピンの下に描く
+    planned.forEach((p) => {
+      L.marker([p.place!.lat, p.place!.lng], { icon: planIcon(openPlan?.id === p.id), title: p.title, zIndexOffset: -500 })
+        .on('click', () => setOpenPlan(p))
+        .addTo(layer);
+    });
     ordered.forEach((p, i) => {
       L.marker([p.lat, p.lng], { icon: numberIcon(i + 1, draft?.pin.id === p.id), title: p.name })
         .on('click', () => setDraft({ isNew: false, pin: p }))
         .addTo(layer);
     });
-    if (!fittedRef.current && ordered.length) {
+    if (!fittedRef.current && points.length && !focusOn) {
       fittedRef.current = true;
       fitAll();
     }
-    // fitAll は map と ordered だけを使う
+    // fitAll は map と points だけを使う
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ordered, draft?.pin.id]);
+  }, [ordered, planned, draft?.pin.id, openPlan?.id]);
+
+  // しおりから「地図で見る」
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !focusOn) return;
+    fittedRef.current = true;
+    map.setView([focusOn.lat, focusOn.lng], Math.max(map.getZoom(), 15));
+    const p = focusOn.planId ? data.plans.find((x) => x.id === focusOn.planId) : undefined;
+    if (p && p.place && !isVisited(p, data.pins)) setOpenPlan(p);
+    // focusOn.key が変わったときだけ動かす
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusOn?.key]);
 
   function fitAll() {
     const map = mapRef.current;
-    if (!map || !ordered.length) return;
+    if (!map || !points.length) return;
     const fit = () => {
-      if (ordered.length === 1) map.setView([ordered[0]!.lat, ordered[0]!.lng], 15);
-      else map.fitBounds(L.latLngBounds(ordered.map((p) => [p.lat, p.lng] as L.LatLngTuple)), { padding: [40, 40] });
+      if (points.length === 1) map.setView(points[0]!, 15);
+      else map.fitBounds(L.latLngBounds(points), { padding: [40, 40] });
     };
     // ズームのアニメーション中 (「いまここ」の直後など) は Leaflet が次のズームを無視するので、終わってから合わせる
     if ((map as L.Map & { _animatingZoom?: boolean })._animatingZoom) map.once('zoomend', fit);
@@ -134,13 +184,13 @@ export function MapTab({ data, api, me, onChanged }: { data: TripData; api: Trip
           <button className="primary" disabled={locating} onClick={locate}>
             {locating ? '現在地を確認中…' : '📍 いまここ'}
           </button>
-          {ordered.length > 1 && (
+          {points.length > 1 && (
             <button className="secondary" onClick={fitAll}>
               全体
             </button>
           )}
         </div>
-        {!ordered.length && <p className="map-hint">地図をタップするか「いまここ」で、行った場所にピンを立てよう</p>}
+        {!points.length && <p className="map-hint">地図をタップするか「いまここ」で、行った場所にピンを立てよう</p>}
       </div>
       {error && <p className="error">{error}</p>}
 
@@ -156,6 +206,45 @@ export function MapTab({ data, api, me, onChanged }: { data: TripData; api: Trip
             </li>
           ))}
         </ol>
+      )}
+
+      {openPlan && (
+        <Sheet title="予定の場所" onClose={() => setOpenPlan(null)}>
+          <p>
+            <b>{openPlan.title}</b>
+            <br />
+            <span className="muted small">
+              {formatDay(openPlan.date)} {openPlan.time ?? ''}・📍{openPlan.place!.name}
+            </span>
+          </p>
+          {openPlan.memo && <p className="small">{openPlan.memo}</p>}
+          {error && <p className="error">{error}</p>}
+          <div className="actions">
+            <a
+              className="link"
+              href={`https://www.google.com/maps/dir/?api=1&destination=${openPlan.place!.lat},${openPlan.place!.lng}`}
+              target="_blank"
+              rel="noreferrer noopener"
+            >
+              道順 ↗
+            </a>
+            <button
+              className="primary"
+              onClick={async () => {
+                setError('');
+                try {
+                  await markVisited(api, openPlan, me);
+                  setOpenPlan(null);
+                  await onChanged();
+                } catch (e) {
+                  setError((e as Error).message);
+                }
+              }}
+            >
+              ✓ 行った！
+            </button>
+          </div>
+        </Sheet>
       )}
 
       {draft && (

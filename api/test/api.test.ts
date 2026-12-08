@@ -107,6 +107,56 @@ test('ピンの値の確認', async () => {
   assert.equal((await put('pin-00001', { ...ok, name: 'あ'.repeat(41) })).status, 400);
 });
 
+test('しおり: 予定を入れる・直す・消す。「行った」のピンが消えたら行っていない扱い', async () => {
+  const { call, token, data } = await withTrip();
+  const body = {
+    date: '2026-12-20',
+    time: '09:30',
+    title: '清水寺',
+    memo: '朝いちばん',
+    url: 'https://www.kiyomizudera.or.jp/',
+    place: { name: '清水寺', lat: 34.994912345, lng: 135.785 },
+    by: data.members[0]!.id,
+  };
+  const r = await call('PUT /plans/{id}', { token, params: { id: 'plan-0001' }, body });
+  assert.equal(r.status, 201);
+  assert.deepEqual(r.body!.place, { name: '清水寺', lat: 34.994912, lng: 135.785 });
+  // 行った: ピンを立ててから、予定にピンを付ける
+  await call('PUT /pins/{id}', { token, params: { id: 'pin-00001' }, body: { lat: 34.99, lng: 135.78, name: '清水寺', visitedAt: '2026-12-20T00:40:00Z' } });
+  assert.equal((await call('PUT /plans/{id}', { token, params: { id: 'plan-0001' }, body: { ...body, pinId: 'pin-00001' } })).body!.pinId, 'pin-00001');
+  // ないピンは付けない
+  assert.equal((await call('PUT /plans/{id}', { token, params: { id: 'plan-0002' }, body: { ...body, pinId: 'nothing-1' } })).body!.pinId, undefined);
+  let d = (await call('GET /trip', { token })).body as unknown as TripData;
+  assert.equal(d.plans.length, 2);
+  assert.equal((await call('DELETE /plans/{id}', { token, params: { id: 'plan-0002' } })).status, 204);
+  // 予定を消しても「行った」ピンは残る
+  await call('DELETE /plans/{id}', { token, params: { id: 'plan-0001' } });
+  d = (await call('GET /trip', { token })).body as unknown as TripData;
+  assert.deepEqual([d.plans.length, d.pins.length], [0, 1]);
+});
+
+test('しおり: 値の確認と日程', async () => {
+  const { call, token } = await withTrip();
+  const ok = { date: '2026-12-20', title: '朝ごはん' };
+  const put = (b: unknown) => call('PUT /plans/{id}', { token, params: { id: 'plan-0001' }, body: b });
+  assert.equal((await put(ok)).status, 201);
+  assert.equal((await put({ ...ok, time: '25:00' })).status, 400);
+  assert.equal((await put({ ...ok, date: '12/20' })).status, 400);
+  assert.equal((await put({ ...ok, url: 'javascript:alert(1)' })).status, 400);
+  assert.equal((await put({ ...ok, place: { name: 'x', lat: 100, lng: 0 } })).status, 400);
+  assert.equal((await put({ ...ok, title: '' })).status, 400);
+
+  const days = (b: unknown) => call('PUT /days', { token, body: b });
+  assert.deepEqual((await days({ start: '2026-12-20', end: '2026-12-22' })).body, { days: { start: '2026-12-20', end: '2026-12-22' } });
+  let d = (await call('GET /trip', { token })).body as unknown as TripData;
+  assert.deepEqual(d.days, { start: '2026-12-20', end: '2026-12-22' });
+  assert.equal((await days({ start: '2026-12-22', end: '2026-12-20' })).status, 400);
+  assert.equal((await days({ start: '2026-01-01', end: '2026-12-31' })).status, 400);
+  await days({ start: null, end: null });
+  d = (await call('GET /trip', { token })).body as unknown as TripData;
+  assert.equal(d.days, null);
+});
+
 test('支出を入れると精算に反映され、メンバー以外は入れられない', async () => {
   const { call, token, data } = await withTrip();
   const [a, b, c] = data.members.map((m) => m.id) as [string, string, string];

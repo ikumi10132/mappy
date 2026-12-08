@@ -19,6 +19,10 @@ export const LIMITS = {
   pins: 500,
   expenses: 1000,
   transfers: 500,
+  plans: 500,
+  urlLength: 500,
+  /** しおりの日数の上限 */
+  days: 60,
   /** 1 件の支出・精算の上限 (円) */
   amount: 10_000_000,
   /** 1 人が作れる旅行の数 */
@@ -43,6 +47,36 @@ export interface Pin {
   memo?: string;
   /** 立てた人 (メンバーの id) */
   by?: string;
+}
+
+/** しおりの予定の場所 (行く予定の場所。地図に「予定ピン」で出す) */
+export interface Place {
+  name: string;
+  lat: number;
+  lng: number;
+}
+
+/** しおりの予定 */
+export interface Plan {
+  id: string;
+  /** YYYY-MM-DD */
+  date: string;
+  /** HH:MM (任意。なければその日の最初に並べる) */
+  time?: string;
+  title: string;
+  memo?: string;
+  /** 予約ページなど (http / https) */
+  url?: string;
+  place?: Place;
+  /** 「行った」で立てたピン (地図の線に入る)。ピンが消されたら、まだ行っていない扱い */
+  pinId?: string;
+  by?: string;
+}
+
+/** 旅行の日程 (しおりの「◯日目」に使う。なければ予定の日付から決める) */
+export interface Days {
+  start: string;
+  end: string;
 }
 
 /** 立て替えた支出 */
@@ -88,6 +122,8 @@ export interface TripData {
   pins: Pin[];
   expenses: Expense[];
   transfers: Transfer[];
+  plans: Plan[];
+  days: Days | null;
 }
 
 /** 作成者の旅行一覧 (GET /trips) */

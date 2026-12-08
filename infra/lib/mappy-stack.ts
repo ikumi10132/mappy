@@ -23,6 +23,8 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const LOCAL_DEV_URL = 'http://localhost:5173';
 /** 地図のタイル (OpenStreetMap)。画面の CSP で画像の読み込みを許可する */
 export const TILE_ORIGIN = 'https://tile.openstreetmap.org';
+/** しおりの場所の検索 (OpenStreetMap の Nominatim)。web/src/components/PlacePicker.tsx の NOMINATIM_URL と同じ */
+export const GEOCODER_ORIGIN = 'https://nominatim.openstreetmap.org';
 
 /**
  * API Gateway のアクセスログの形 (wakalabo-apps/infra/lib/apps-stack.ts の ACCESS_LOG_FORMAT と同じ)。
@@ -98,6 +100,7 @@ export class MappyStack extends cdk.Stack {
       distDir: path.join(root, 'web/dist'),
       region: this.region,
       img: [TILE_ORIGIN],
+      connect: [GEOCODER_ORIGIN],
     });
     const distribution = new cloudfront.Distribution(this, 'Distribution', {
       defaultBehavior: {
@@ -173,6 +176,8 @@ export class MappyStack extends cdk.Stack {
     api.addRoutes({ path: '/expenses/{id}', methods: [PUT, DELETE], ...open });
     api.addRoutes({ path: '/transfers', methods: [POST], ...open });
     api.addRoutes({ path: '/transfers/{id}', methods: [DELETE], ...open });
+    api.addRoutes({ path: '/plans/{id}', methods: [PUT, DELETE], ...open });
+    api.addRoutes({ path: '/days', methods: [PUT], ...open });
     // 家計簿と連携する人 (W-SSO のトークン + 招待リンクのトークン。グループ app-kakeibo は Lambda で確認する)
     api.addRoutes({ path: '/kakeibo', methods: [GET, PUT, DELETE], integration });
     api.addRoutes({ path: '/kakeibo/sync', methods: [POST], integration });

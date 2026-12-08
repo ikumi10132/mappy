@@ -3,12 +3,14 @@ import type { TripData } from '../../../shared/types';
 import { ApiError, tripApi } from '../api';
 import { rememberTrip, shareLink, storage } from '../util';
 import { logView } from '../wakalabo-log';
-import { MapTab } from './MapTab';
+import { MapTab, type MapFocus } from './MapTab';
 import { Members } from './Members';
+import { PlanTab } from './PlanTab';
 import { Sheet } from './Sheet';
 import { SplitTab } from './SplitTab';
 
-type Tab = 'map' | 'split';
+type Tab = 'plan' | 'map' | 'split';
+const TAB_NAMES: Record<Tab, string> = { plan: 'しおり', map: '地図', split: '割り勘' };
 const POLL_MS = 30_000;
 
 /** 招待リンクで開いた旅行 (地図と割り勘のタブ) */
@@ -16,7 +18,9 @@ export function TripView({ token, onClose }: { token: string; onClose: () => voi
   const api = useMemo(() => tripApi(token), [token]);
   const [data, setData] = useState<TripData | null>(null);
   const [error, setError] = useState('');
-  const [tab, setTab] = useState<Tab>(() => storage.get<Tab>('mappy.tab', 'map'));
+  // 旅行を開いたら、いつもしおりから
+  const [tab, setTab] = useState<Tab>('plan');
+  const [focus, setFocus] = useState<MapFocus | undefined>();
   const [me, setMeState] = useState<string | undefined>();
   const [showMembers, setShowMembers] = useState(false);
   /** 「あなたは誰？」を閉じたら、この画面ではもう聞かない */
@@ -52,8 +56,7 @@ export function TripView({ token, onClose }: { token: string; onClose: () => voi
   }, [reload]);
 
   useEffect(() => {
-    storage.set('mappy.tab', tab);
-    logView(tab === 'map' ? '地図' : '割り勘');
+    logView(TAB_NAMES[tab]);
   }, [tab]);
 
   const setMe = (id: string) => {
@@ -102,15 +105,36 @@ export function TripView({ token, onClose }: { token: string; onClose: () => voi
       {error && <p className="error banner">{error}</p>}
 
       <main className="trip-main">
-        {tab === 'map' ? (
-          <MapTab data={data} api={api} me={meValid} onChanged={reload} />
+        {tab === 'plan' ? (
+          <PlanTab
+            data={data}
+            api={api}
+            me={meValid}
+            onChanged={reload}
+            onShowOnMap={(p) => {
+              if (!p.place) return;
+              setFocus({ lat: p.place.lat, lng: p.place.lng, planId: p.id, key: Date.now() });
+              setTab('map');
+            }}
+          />
+        ) : tab === 'map' ? (
+          <MapTab data={data} api={api} me={meValid} onChanged={reload} focusOn={focus} />
         ) : (
           <SplitTab data={data} api={api} token={token} me={meValid} onChanged={reload} />
         )}
       </main>
 
       <nav className="tabs">
-        <button className={tab === 'map' ? 'on' : ''} onClick={() => setTab('map')}>
+        <button className={tab === 'plan' ? 'on' : ''} onClick={() => setTab('plan')}>
+          📖 しおり
+        </button>
+        <button
+          className={tab === 'map' ? 'on' : ''}
+          onClick={() => {
+            setFocus(undefined);
+            setTab('map');
+          }}
+        >
           🗺 地図
         </button>
         <button className={tab === 'split' ? 'on' : ''} onClick={() => setTab('split')}>

@@ -1,6 +1,6 @@
 // テストとローカルの動作確認用: メモリに保存する Store
 import type { Member, TripInfo } from '../../shared/types.js';
-import type { Kind, KindItem, Link, Store, StoredTripData, Synced, TripMeta, UserTrip } from '../src/store.js';
+import { toDays, type Kind, type KindItem, type Link, type Store, type StoredTripData, type Synced, type TripMeta, type UserTrip } from '../src/store.js';
 
 /** テスト用: メモリに保存する */
 export class MemoryStore implements Store {
@@ -28,6 +28,8 @@ export class MemoryStore implements Store {
       pins: of('pin'),
       expenses: of('expense'),
       transfers: of('transfer'),
+      plans: of('plan'),
+      days: toDays(of('days')[0]),
     };
   }
   async ownedTrips(owner: string) {

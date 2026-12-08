@@ -12,6 +12,8 @@
 //   PUT/DELETE /pins/{id}                  id は画面で作る
 //   PUT/DELETE /expenses/{id}
 //   POST /transfers, DELETE /transfers/{id}
+//   PUT/DELETE /plans/{id}                 しおりの予定 (id は画面で作る)
+//   PUT /days                              しおりの日程 { start, end } (どちらも null で消す)
 //
 // 家計簿 (MyKakeibo!) と連携する人 (W-SSO でログイン、グループ app-kakeibo か admin):
 //   招待リンクのトークンも送る (mappy の割り勘の画面から):
@@ -41,7 +43,7 @@ import type {
   TripData,
 } from '../../shared/types.js';
 import { DynamoKakeibo, type Kakeibo } from './kakeibo.js';
-import { DynamoStore, type Link, type Store, type StoredExpense, type StoredTripData, type TripMeta } from './store.js';
+import { DAYS_ID, DynamoStore, type Link, type Store, type StoredExpense, type StoredTripData, type TripMeta } from './store.js';
 import * as v from './validate.js';
 import { HttpError } from './validate.js';
 
@@ -281,6 +283,26 @@ export function createHandler(getStore: () => Store, now: () => Date = () => new
         // 支出に付いていたピンは、画面では「場所なし」として表示する
         await store.remove(tripId, 'pin', pathId());
         return json(204);
+      }
+
+      case 'PUT /plans/{id}': {
+        const planId = pathId();
+        const isNew = !data.plans.some((p) => p.id === planId);
+        if (isNew && data.plans.length >= LIMITS.plans) throw new HttpError(400, `予定は ${LIMITS.plans} 件までです`);
+        const plan = v.plan(planId, parseBody(event), data.members, data.pins.map((p) => p.id));
+        await store.put(tripId, 'plan', plan);
+        return json(isNew ? 201 : 200, plan);
+      }
+      case 'DELETE /plans/{id}': {
+        // 「行った」で立てたピンは残す (行った記録なので)
+        await store.remove(tripId, 'plan', pathId());
+        return json(204);
+      }
+      case 'PUT /days': {
+        const days = v.days(parseBody(event));
+        if (days) await store.put(tripId, 'days', { id: DAYS_ID, ...days });
+        else await store.remove(tripId, 'days', DAYS_ID);
+        return json(200, { days });
       }
 
       case 'PUT /expenses/{id}': {

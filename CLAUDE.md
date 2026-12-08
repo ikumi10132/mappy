@@ -8,6 +8,7 @@
 - 家計簿 (kakeibo) と連携: mappy の Lambda が家計簿のテーブルに直接書く (`api/src/kakeibo.ts`)。入れるのは連携した人の負担分だけ (`source: 'mappy'`)。家計簿の「旅行費用にする」は `/me/...` (W-SSO・`app-kakeibo` か `admin`)。旅行費用にした明細には `trip` の印を付け、家計簿の集計から外す。家計簿側の型 (`kakeibo/api/src/types.ts` の `Transaction`) と形をそろえる
 - 割り勘の計算 (`shared/split.ts`) と線の計算 (`shared/sketch.ts`) は API と画面で共有する。変えたら `api/test/` のテストも直す
 - 地図は Leaflet + OpenStreetMap のタイル。タイルの URL を変えたら `infra/lib/mappy-stack.ts` の `TILE_ORIGIN` (CSP) も変える
+- しおり (旅行のトップ): 予定 (`Plan`) と日程 (`Days`)。並べ方・「いま・次の予定」は `shared/itinerary.ts`。場所のある予定は地図に「予」のピンで出し、「行った」で本物のピンを立てて `pinId` でつなぐ。場所の検索は Nominatim (「検索」を押したときだけ呼ぶ。使い方の決まりで自動補完はしない。URL を変えたら `GEOCODER_ORIGIN` も)
 - AWS リソースには `app=mappy` のタグを付ける (Cost Explorer でアプリ別の利用料を出すため)
 - リージョンは `shared/types.ts` の `REGION` (ap-southeast-2) に固定。ほかのリージョンにリソースを作らない
 - DynamoDB のテーブルは削除保護つき・スタックを消しても残す (旅行のデータを失わないため)
