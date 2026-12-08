@@ -1,5 +1,5 @@
 import { TOKEN_HEADER } from '../../shared/types';
-import type { CreateTripResponse, Days, Expense, KakeiboStatus, KakeiboSyncResult, Member, OwnedTrip, Pin, Plan, Transfer, TripData } from '../../shared/types';
+import type { CreateTripResponse, Days, Expense, KakeiboLink, KakeiboStatus, Member, OwnedTrip, Pin, Plan, Reflected, ReflectMode, Transfer, TripData } from '../../shared/types';
 import { getConfig } from './config';
 import { getAccessToken } from './wsso-client';
 
@@ -74,8 +74,10 @@ export function kakeiboApi(token: string) {
   };
   return {
     status: () => call<KakeiboStatus>('GET', '/kakeibo'),
-    link: (memberId: string, categoryId: string | null) => call<KakeiboSyncResult>('PUT', '/kakeibo', { memberId, categoryId }),
-    sync: () => call<KakeiboSyncResult>('POST', '/kakeibo/sync'),
+    link: (memberId: string, categoryId: string | null) => call<{ link: KakeiboLink }>('PUT', '/kakeibo', { memberId, categoryId }),
+    /** 家計簿に反映 (旅行の最終日に 1 件) */
+    reflect: (mode: ReflectMode, amount?: number) =>
+      call<{ reflected: Reflected | null }>('POST', '/kakeibo/sync', { mode, amount }).then((r) => r.reflected),
     unlink: () => call<void>('DELETE', '/kakeibo'),
   };
 }

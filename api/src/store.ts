@@ -11,7 +11,7 @@
 //   TOKEN#<sha256>    TRIP            招待リンク → 旅行 (トークンそのものはキーにしない)
 //   OWNER#<sub>       TRIP#<id>       作成者の旅行一覧
 //   TRIP#<id>         LINK#<sub>      家計簿と連携している人 (この旅行での自分のメンバー・カテゴリー)
-//   TRIP#<id>         KTX#<sub>#<支出> 家計簿に入れた負担分の明細
+//   TRIP#<id>         KTX#<sub>#TOTAL 家計簿に入れた旅行の費用の明細 (以前の版は KTX#<sub>#<支出> で支出ごと)
 //   USER#<sub>        TRIP#<id>       家計簿と連携している旅行の一覧 (家計簿の「旅行費用にする」で選ぶ)
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import {
@@ -23,7 +23,10 @@ import {
   QueryCommand,
   TransactWriteCommand,
 } from '@aws-sdk/lib-dynamodb';
-import type { Days, Expense, KakeiboLink, Member, Pin, Plan, TripData, TripInfo, Transfer } from '../../shared/types.js';
+import type { Days, Expense, KakeiboLink, Member, Pin, Plan, ReflectMode, TripData, TripInfo, Transfer } from '../../shared/types.js';
+
+/** 旅行の費用の明細 (Synced の expenseId) */
+export const TOTAL_ID = 'TOTAL';
 
 /** 保存している支出。家計簿から来た支出は、元の明細 (持ち主の sub と明細の id) を覚えておく (画面には返さない) */
 export interface StoredExpense extends Expense {
@@ -38,9 +41,13 @@ export interface Link extends KakeiboLink {
   sub: string;
 }
 
-/** 家計簿に入れた負担分 (支出 1 件につき明細 1 件) */
+/**
+ * 家計簿に入れた明細。いまは旅行の費用を 1 件だけ (expenseId = TOTAL_ID)。
+ * 以前の版は支出ごとに 1 件入れていた (expenseId = 支出の id)。「家計簿に反映」で 1 件にまとめ直す
+ */
 export interface Synced {
   expenseId: string;
+  mode?: ReflectMode;
   /** 家計簿の明細の id */
   txId: string;
   amount: number;

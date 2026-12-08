@@ -194,3 +194,8 @@ button:disabled { opacity: 0.5; cursor: default; }
 .mini-map { height: 180px; margin-top: 8px; border-radius: 10px; overflow: hidden; background: var(--line); }
 .pin.plan { background: var(--surface); color: var(--pin); border: 2px dashed var(--pin); opacity: 0.9; font-size: 12px; }
 .pin.plan.active { background: var(--pin); color: #fff; }
+.reflect { border: 0; padding: 0; margin: 8px 0 0; }
+.reflect legend { padding: 0; }
+label.radio { display: flex; align-items: center; gap: 6px; margin: 6px 0; color: var(--text); font-size: 0.95rem; }
+label.radio input[type='radio'] { display: inline-block; width: auto; margin: 0; }
+.reflect-amount { display: inline-block; margin: 0; width: 7.5em; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--text); font-size: 16px; text-align: right; }
