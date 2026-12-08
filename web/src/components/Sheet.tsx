@@ -1,7 +1,10 @@
 import { useEffect, type ReactNode } from 'react';
 
-/** 下から出る入力シート */
-export function Sheet({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+/**
+ * 下から出る入力シート (PC では画面の真ん中に出す)。
+ * footer (保存・消すなどのボタン) は中身をスクロールしても、いつもシートの下に見えている
+ */
+export function Sheet({ title, onClose, children, footer }: { title: string; onClose: () => void; children: ReactNode; footer?: ReactNode }) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
     window.addEventListener('keydown', onKey);
@@ -16,7 +19,8 @@ export function Sheet({ title, onClose, children }: { title: string; onClose: ()
             ✕
           </button>
         </div>
-        {children}
+        <div className={`sheet-body${footer ? '' : ' last'}`}>{children}</div>
+        {footer && <div className="sheet-foot">{footer}</div>}
       </div>
     </div>
   );

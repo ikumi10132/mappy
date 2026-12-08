@@ -41,12 +41,15 @@ export function MapTab({
   me,
   onChanged,
   focusOn,
+  compact,
 }: {
   data: TripData;
   api: TripApi;
   me?: string;
   onChanged: () => Promise<void>;
   focusOn?: MapFocus;
+  /** PC のしおりの横に出すとき: ピンの一覧は出さない */
+  compact?: boolean;
 }) {
   const boxRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<L.Map | null>(null);
@@ -192,24 +195,59 @@ export function MapTab({
         </div>
         {!points.length && <p className="map-hint">地図をタップするか「いまここ」で、行った場所にピンを立てよう</p>}
       </div>
-      {error && <p className="error">{error}</p>}
-
-      {ordered.length > 0 && (
-        <ol className="pin-list">
-          {ordered.map((p, i) => (
-            <li key={p.id}>
-              <button onClick={() => focus(p)}>
-                <span className="pin small">{i + 1}</span>
-                <span className="grow">{p.name}</span>
-                <span className="muted small">{formatVisited(p.visitedAt)}</span>
-              </button>
-            </li>
-          ))}
-        </ol>
-      )}
+      <div className="map-side">
+        {error && <p className="error">{error}</p>}
+        {!compact && !ordered.length && <p className="muted small map-side-empty">行った場所のピンが、ここに順番に並びます</p>}
+        {!compact && ordered.length > 0 && (
+          <ol className="pin-list">
+            {ordered.map((p, i) => (
+              <li key={p.id}>
+                <button onClick={() => focus(p)}>
+                  <span className="pin small">{i + 1}</span>
+                  <span className="grow">{p.name}</span>
+                  <span className="muted small">{formatVisited(p.visitedAt)}</span>
+                </button>
+              </li>
+            ))}
+          </ol>
+        )}
+      </div>
 
       {openPlan && (
-        <Sheet title="予定の場所" onClose={() => setOpenPlan(null)}>
+        <Sheet
+          title="予定の場所"
+          onClose={() => setOpenPlan(null)}
+          footer={
+            <>
+              {error && <p className="error">{error}</p>}
+              <div className="actions">
+                <a
+                  className="link"
+                  href={`https://www.google.com/maps/dir/?api=1&destination=${openPlan.place!.lat},${openPlan.place!.lng}`}
+                  target="_blank"
+                  rel="noreferrer noopener"
+                >
+                  道順 ↗
+                </a>
+                <button
+                  className="primary"
+                  onClick={async () => {
+                    setError('');
+                    try {
+                      await markVisited(api, openPlan, me);
+                      setOpenPlan(null);
+                      await onChanged();
+                    } catch (e) {
+                      setError((e as Error).message);
+                    }
+                  }}
+                >
+                  ✓ 行った！
+                </button>
+              </div>
+            </>
+          }
+        >
           <p>
             <b>{openPlan.title}</b>
             <br />
@@ -218,32 +256,6 @@ export function MapTab({
             </span>
           </p>
           {openPlan.memo && <p className="small">{openPlan.memo}</p>}
-          {error && <p className="error">{error}</p>}
-          <div className="actions">
-            <a
-              className="link"
-              href={`https://www.google.com/maps/dir/?api=1&destination=${openPlan.place!.lat},${openPlan.place!.lng}`}
-              target="_blank"
-              rel="noreferrer noopener"
-            >
-              道順 ↗
-            </a>
-            <button
-              className="primary"
-              onClick={async () => {
-                setError('');
-                try {
-                  await markVisited(api, openPlan, me);
-                  setOpenPlan(null);
-                  await onChanged();
-                } catch (e) {
-                  setError((e as Error).message);
-                }
-              }}
-            >
-              ✓ 行った！
-            </button>
-          </div>
         </Sheet>
       )}
 
@@ -300,7 +312,35 @@ function PinSheet({
   };
 
   return (
-    <Sheet title={draft.isNew ? 'ピンを立てる' : 'ピン'} onClose={onClose}>
+    <Sheet
+      title={draft.isNew ? 'ピンを立てる' : 'ピン'}
+      onClose={onClose}
+      footer={
+        <>
+          {error && <p className="error">{error}</p>}
+          <div className="actions">
+            {!draft.isNew && (
+              <button className="link danger" disabled={busy} onClick={() => window.confirm('このピンを消しますか？') && void run(onDelete)}>
+                消す
+              </button>
+            )}
+            <button
+              className="primary"
+              disabled={busy || !name.trim()}
+              onClick={() =>
+                void run(async () => {
+                  const visitedAt = fromLocalInput(when);
+                  if (!visitedAt) throw new Error('日時を入力してください');
+                  await onSave({ ...draft.pin, name: name.trim(), visitedAt, memo: memo.trim() || undefined });
+                })
+              }
+            >
+              {draft.isNew ? '立てる' : '保存'}
+            </button>
+          </div>
+        </>
+      }
+    >
       <label>
         場所の名前
         <input value={name} maxLength={40} placeholder="例: 清水寺" autoFocus={draft.isNew} onChange={(e) => setName(e.target.value)} />
@@ -314,27 +354,6 @@ function PinSheet({
         <textarea value={memo} rows={2} maxLength={300} onChange={(e) => setMemo(e.target.value)} />
       </label>
       {spent > 0 && <p className="muted small">ここで使ったお金: {yen(spent)}</p>}
-      {error && <p className="error">{error}</p>}
-      <div className="actions">
-        {!draft.isNew && (
-          <button className="link danger" disabled={busy} onClick={() => window.confirm('このピンを消しますか？') && void run(onDelete)}>
-            消す
-          </button>
-        )}
-        <button
-          className="primary"
-          disabled={busy || !name.trim()}
-          onClick={() =>
-            void run(async () => {
-              const visitedAt = fromLocalInput(when);
-              if (!visitedAt) throw new Error('日時を入力してください');
-              await onSave({ ...draft.pin, name: name.trim(), visitedAt, memo: memo.trim() || undefined });
-            })
-          }
-        >
-          {draft.isNew ? '立てる' : '保存'}
-        </button>
-      </div>
     </Sheet>
   );
 }

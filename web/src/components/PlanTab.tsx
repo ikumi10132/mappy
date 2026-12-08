@@ -2,8 +2,10 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type Ref } from 
 import { dayList, dayNumber, isVisited, sortPlans, whereNow } from '../../../shared/itinerary';
 import type { Days, Plan, TripData } from '../../../shared/types';
 import type { TripApi } from '../api';
+import { useChecks } from '../layout';
 import { markVisited, unmarkVisited } from '../plan-actions';
 import { formatDay, newId, nowTime, today, yen } from '../util';
+import { BulkBar, CheckAll, shiftOf } from './BulkBar';
 import { PlacePicker } from './PlacePicker';
 import { Sheet } from './Sheet';
 
@@ -16,7 +18,8 @@ const untilLabel = (min: number) => (min < 60 ? `あと ${min} 分` : `あと ${
 
 /**
  * しおり (旅行のトップ)。日ごとの予定と、旅行中は「いまの予定・次の予定」を上に出す。
- * 開いたときに旅行中なら、今日の日まで自動でスクロールする
+ * 開いたときに旅行中なら、今日の日まで自動でスクロールする。
+ * PC (wide) では、チェックボックスで予定を選んで、まとめて日を移したり消したりできる
  */
 export function PlanTab({
   data,
@@ -24,12 +27,14 @@ export function PlanTab({
   me,
   onChanged,
   onShowOnMap,
+  wide,
 }: {
   data: TripData;
   api: TripApi;
   me?: string;
   onChanged: () => Promise<void>;
   onShowOnMap: (p: Plan) => void;
+  wide?: boolean;
 }) {
   const [editing, setEditing] = useState<{ plan: Plan; isNew: boolean } | null>(null);
   const [editDays, setEditDays] = useState(false);
@@ -58,7 +63,7 @@ export function PlanTab({
     if (scrolledRef.current || now?.phase !== 'during' || now.dayNo <= 1) return;
     scrolledRef.current = true;
     const el = listRef.current?.querySelector<HTMLElement>(`[data-day="${clock.day}"]`);
-    const box = el?.closest<HTMLElement>('.trip-main');
+    const box = el?.closest<HTMLElement>('.scroll-box');
     if (!el || !box) return;
     const cardH = nowRef.current?.offsetHeight ?? 0;
     box.scrollTop += el.getBoundingClientRect().top - box.getBoundingClientRect().top - cardH - 8;
@@ -71,6 +76,31 @@ export function PlanTab({
       await onChanged();
     } catch (e) {
       setError((e as Error).message);
+    }
+  };
+
+  // PC: チェックボックスで選んでまとめて操作 (並びはしおりの順)
+  const order = useMemo(() => days.flatMap((d) => plans.filter((p) => p.date === d).map((p) => p.id)), [days, plans]);
+  const checks = useChecks(order);
+  const picked = plans.filter((p) => checks.checked.has(p.id));
+  const [bulkDate, setBulkDate] = useState('');
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [bulkError, setBulkError] = useState('');
+  const bulk = async (f: (p: Plan) => Promise<unknown>) => {
+    setBulkBusy(true);
+    setBulkError('');
+    let done = 0;
+    try {
+      for (const p of picked) {
+        await f(p);
+        done++;
+      }
+      checks.clear();
+    } catch (e) {
+      setBulkError(`${done} 件まで済みました。${(e as Error).message}`);
+    } finally {
+      setBulkBusy(false);
+      await onChanged();
     }
   };
 
@@ -93,6 +123,35 @@ export function PlanTab({
         </button>
       </div>
       {error && <p className="error">{error}</p>}
+      {wide && <CheckAll count={checks.checked.size} total={order.length} onToggle={checks.toggleAll} />}
+      {wide && (
+        <BulkBar count={picked.length} error={bulkError} onClear={checks.clear}>
+          <span className="bulk-group">
+            <select value={bulkDate} onChange={(e) => setBulkDate(e.target.value)} aria-label="移す日">
+              <option value="">移す日…</option>
+              {days.map((d) => {
+                const n = dayNumber(d, data.days, days);
+                return (
+                  <option key={d} value={d}>
+                    {n ? `${n}日目 ` : ''}
+                    {formatDay(d)}
+                  </option>
+                );
+              })}
+            </select>
+            <button className="secondary" disabled={bulkBusy || !bulkDate} onClick={() => void bulk((p) => api.putPlan({ ...p, date: bulkDate }))}>
+              に移す
+            </button>
+          </span>
+          <button
+            className="link danger"
+            disabled={bulkBusy}
+            onClick={() => window.confirm(`選んだ ${picked.length} 件の予定を消しますか？`) && void bulk((p) => api.removePlan(p.id))}
+          >
+            消す
+          </button>
+        </BulkBar>
+      )}
 
       {!days.length && (
         <div className="card empty">
@@ -128,7 +187,19 @@ export function PlanTab({
                     const isNow = now?.phase === 'during' && now.current?.id === p.id;
                     const isNext = now?.phase === 'during' && now.next?.id === p.id;
                     return (
-                      <li key={p.id} className={`${visited ? 'visited' : ''}${isNow ? ' now' : ''}${isNext ? ' next' : ''}`}>
+                      <li
+                        key={p.id}
+                        className={`${visited ? 'visited' : ''}${isNow ? ' now' : ''}${isNext ? ' next' : ''}${checks.checked.has(p.id) ? ' on' : ''}`}
+                      >
+                        {wide && (
+                          <input
+                            type="checkbox"
+                            className="sel"
+                            aria-label={`${p.title} を選ぶ`}
+                            checked={checks.checked.has(p.id)}
+                            onChange={(e) => checks.toggle(p.id, shiftOf(e))}
+                          />
+                        )}
                         <button className="plan-row" onClick={() => setEditing({ plan: p, isNew: false })}>
                           <span className="plan-time">{p.time ?? ''}</span>
                           <span className="plan-dot" aria-hidden />
@@ -337,7 +408,25 @@ function PlanSheet({
   };
 
   return (
-    <Sheet title={isNew ? '予定を追加' : '予定'} onClose={onClose}>
+    <Sheet
+      title={isNew ? '予定を追加' : '予定'}
+      onClose={onClose}
+      footer={
+        <>
+          {error && <p className="error">{error}</p>}
+          <div className="actions">
+            {!isNew && (
+              <button className="link danger" disabled={busy} onClick={() => window.confirm('この予定を消しますか？') && void run(onDelete)}>
+                消す
+              </button>
+            )}
+            <button className="primary" disabled={busy || !title.trim() || !date} onClick={() => void run(() => onSave(current()))}>
+              保存
+            </button>
+          </div>
+        </>
+      }
+    >
       <label>
         予定
         <input value={title} maxLength={40} placeholder="例: 清水寺 / 新幹線 のぞみ 7 号" autoFocus={isNew} onChange={(e) => setTitle(e.target.value)} />
@@ -377,17 +466,6 @@ function PlanSheet({
           </button>
         </div>
       )}
-      {error && <p className="error">{error}</p>}
-      <div className="actions">
-        {!isNew && (
-          <button className="link danger" disabled={busy} onClick={() => window.confirm('この予定を消しますか？') && void run(onDelete)}>
-            消す
-          </button>
-        )}
-        <button className="primary" disabled={busy || !title.trim() || !date} onClick={() => void run(() => onSave(current()))}>
-          保存
-        </button>
-      </div>
     </Sheet>
   );
 }
@@ -408,7 +486,25 @@ function DaysSheet({ days, onClose, onSave }: { days: Days | null; onClose: () =
     }
   };
   return (
-    <Sheet title="日程" onClose={onClose}>
+    <Sheet
+      title="日程"
+      onClose={onClose}
+      footer={
+        <>
+          {error && <p className="error">{error}</p>}
+          <div className="actions">
+            {days && (
+              <button className="link danger" disabled={busy} onClick={() => void run(null)}>
+                日程を消す
+              </button>
+            )}
+            <button className="primary" disabled={busy || !start || !end || end < start} onClick={() => void run({ start, end })}>
+              保存
+            </button>
+          </div>
+        </>
+      }
+    >
       <div className="field-row">
         <label>
           初日
@@ -427,17 +523,6 @@ function DaysSheet({ days, onClose, onSave }: { days: Days | null; onClose: () =
         </label>
       </div>
       <p className="muted small">「◯日目」はこの初日から数えます。日程の外の予定もしおりに出ます。</p>
-      {error && <p className="error">{error}</p>}
-      <div className="actions">
-        {days && (
-          <button className="link danger" disabled={busy} onClick={() => void run(null)}>
-            日程を消す
-          </button>
-        )}
-        <button className="primary" disabled={busy || !start || !end || end < start} onClick={() => void run({ start, end })}>
-          保存
-        </button>
-      </div>
     </Sheet>
   );
 }

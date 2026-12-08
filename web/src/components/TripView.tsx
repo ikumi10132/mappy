@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { TripData } from '../../../shared/types';
 import { ApiError, tripApi } from '../api';
 import { rememberTrip, shareLink, storage } from '../util';
+import { useWide } from '../layout';
 import { logView } from '../wakalabo-log';
 import { MapTab, type MapFocus } from './MapTab';
 import { Members } from './Members';
@@ -13,7 +14,10 @@ type Tab = 'plan' | 'map' | 'split';
 const TAB_NAMES: Record<Tab, string> = { plan: 'しおり', map: '地図', split: '割り勘' };
 const POLL_MS = 30_000;
 
-/** 招待リンクで開いた旅行 (地図と割り勘のタブ) */
+/**
+ * 招待リンクで開いた旅行 (しおり・地図・割り勘のタブ)。
+ * PC (広い画面) では、タブを上に出し、しおりの横に地図をいつも出す
+ */
 export function TripView({ token, onClose }: { token: string; onClose: () => void }) {
   const api = useMemo(() => tripApi(token), [token]);
   const [data, setData] = useState<TripData | null>(null);
@@ -26,6 +30,7 @@ export function TripView({ token, onClose }: { token: string; onClose: () => voi
   /** 「あなたは誰？」を閉じたら、この画面ではもう聞かない */
   const [askMe, setAskMe] = useState(true);
   const [notice, setNotice] = useState('');
+  const wide = useWide();
 
   const reload = useCallback(async () => {
     try {
@@ -79,13 +84,50 @@ export function TripView({ token, onClose }: { token: string; onClose: () => voi
 
   const meValid = me && data.members.some((m) => m.id === me) ? me : undefined;
 
+  const tabButtons = (
+    <>
+      <button className={tab === 'plan' ? 'on' : ''} onClick={() => setTab('plan')}>
+        📖 しおり
+      </button>
+      <button
+        className={tab === 'map' ? 'on' : ''}
+        onClick={() => {
+          setFocus(undefined);
+          setTab('map');
+        }}
+      >
+        🗺 地図
+      </button>
+      <button className={tab === 'split' ? 'on' : ''} onClick={() => setTab('split')}>
+        💴 割り勘
+      </button>
+    </>
+  );
+
+  const planTab = (
+    <PlanTab
+      data={data}
+      api={api}
+      me={meValid}
+      wide={wide}
+      onChanged={reload}
+      onShowOnMap={(p) => {
+        if (!p.place) return;
+        setFocus({ lat: p.place.lat, lng: p.place.lng, planId: p.id, key: Date.now() });
+        // PC では横の地図を動かすだけ
+        if (!wide) setTab('map');
+      }}
+    />
+  );
+
   return (
-    <div className="trip">
+    <div className={`trip${wide ? ' wide' : ''}`}>
       <header className="top trip-top">
         <button className="icon-btn" onClick={onClose} aria-label="ホームへ">
           ‹
         </button>
         <h1 className="trip-name">{data.trip.name}</h1>
+        {wide && <nav className="top-tabs">{tabButtons}</nav>}
         <button
           className="link"
           onClick={async () => {
@@ -104,43 +146,26 @@ export function TripView({ token, onClose }: { token: string; onClose: () => voi
       {notice && <p className="toast">{notice}</p>}
       {error && <p className="error banner">{error}</p>}
 
-      <main className="trip-main">
-        {tab === 'plan' ? (
-          <PlanTab
-            data={data}
-            api={api}
-            me={meValid}
-            onChanged={reload}
-            onShowOnMap={(p) => {
-              if (!p.place) return;
-              setFocus({ lat: p.place.lat, lng: p.place.lng, planId: p.id, key: Date.now() });
-              setTab('map');
-            }}
-          />
-        ) : tab === 'map' ? (
-          <MapTab data={data} api={api} me={meValid} onChanged={reload} focusOn={focus} />
-        ) : (
-          <SplitTab data={data} api={api} token={token} me={meValid} onChanged={reload} />
-        )}
-      </main>
+      {wide && tab === 'plan' ? (
+        <main className="trip-main panes">
+          <div className="pane-list scroll-box">{planTab}</div>
+          <div className="pane-map">
+            <MapTab data={data} api={api} me={meValid} onChanged={reload} focusOn={focus} compact />
+          </div>
+        </main>
+      ) : (
+        <main className={`trip-main scroll-box tab-${tab}`}>
+          {tab === 'plan' ? (
+            planTab
+          ) : tab === 'map' ? (
+            <MapTab data={data} api={api} me={meValid} onChanged={reload} focusOn={focus} />
+          ) : (
+            <SplitTab data={data} api={api} token={token} me={meValid} wide={wide} onChanged={reload} />
+          )}
+        </main>
+      )}
 
-      <nav className="tabs">
-        <button className={tab === 'plan' ? 'on' : ''} onClick={() => setTab('plan')}>
-          📖 しおり
-        </button>
-        <button
-          className={tab === 'map' ? 'on' : ''}
-          onClick={() => {
-            setFocus(undefined);
-            setTab('map');
-          }}
-        >
-          🗺 地図
-        </button>
-        <button className={tab === 'split' ? 'on' : ''} onClick={() => setTab('split')}>
-          💴 割り勘
-        </button>
-      </nav>
+      {!wide && <nav className="tabs">{tabButtons}</nav>}
 
       {(showMembers || (!meValid && askMe)) && (
         <Sheet

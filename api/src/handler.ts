@@ -425,7 +425,7 @@ export function createHandler(getStore: () => Store, now: () => Date = () => new
         // 自分が払った、全員の分の支出として入れる (誰の分かは mappy で直せる)
         const expense: StoredExpense = {
           id: expenseId,
-          title: (tx.merchant || '家計簿から').slice(0, LIMITS.nameLength),
+          title: (tx.merchant || '支出').slice(0, LIMITS.nameLength),
           amount: tx.amount,
           payer: link.memberId,
           for: data.members.map((m) => m.id),
